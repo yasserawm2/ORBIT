@@ -6,10 +6,12 @@ import {
   detectMissingMetadataFields,
   isGenericPublisherName,
   isPublicHttpUrl,
+  isStrictDoiRecoveryMatch,
   normalizeArticleUrl,
   normalizeDoi,
   remapInlineCitations,
   resolvePrimarySourceUrl,
+  stripHtmlTags,
   validateCitationConsistency,
   verifyDoiMetadataMatch,
   verifySourceRecord,
@@ -303,5 +305,206 @@ test('verifyDoiMetadataMatch verifies title, authors, and year (±1 tolerance) a
   assert.ok(mismatch.mismatchFields.includes('title'));
   assert.ok(mismatch.mismatchFields.includes('authors'));
   assert.ok(mismatch.mismatchFields.includes('year'));
+});
+
+test('strict DOI recovery matches exact ERIC article (EJ1475752) to 10.22521/edupij.2025.15.99 and rejects near-miss', () => {
+  const ericRecord = makeSource({
+    title: 'A Vision for Leveraging Artificial Intelligence to Nurture Gifted Students in Higher Education Institutions',
+    authors: ['Houda Abdullah Mohammed Al-Housni', 'Fathi M. Abunaser', 'Asma Mubarak Nasser Bani-Oraba'],
+    year: '2025',
+    publisher: 'Educational Process: International Journal',
+    url: 'https://eric.ed.gov/?id=EJ1475752',
+    originalUrl: 'https://eric.ed.gov/?id=EJ1475752',
+  });
+
+  const exactCrossref = {
+    doi: '10.22521/edupij.2025.15.99',
+    title: 'A Vision for Leveraging Artificial Intelligence to Nurture Gifted Students in Higher Education Institutions',
+    authors: ['Houda Abdullah Mohammed Al-Housni', 'Fathi M. Abunaser', 'Asma Mubarak Nasser Bani-Oraba'],
+    year: '2025',
+    type: 'journal-article',
+  };
+  assert.equal(verifyDoiMetadataMatch(ericRecord, exactCrossref).status, 'verified_match');
+  assert.equal(isStrictDoiRecoveryMatch(ericRecord, exactCrossref), true);
+
+  const wrongCrossref = {
+    doi: '10.37497/rev.artif.intell.educ.v5i00.32',
+    title: 'Leveraging AI to enhance quality for Higher Education Institutions (HEIS)',
+    authors: ['Sebopelo'],
+    year: '2024',
+    type: 'journal-article',
+  };
+  assert.equal(verifyDoiMetadataMatch(ericRecord, wrongCrossref).status, 'metadata_mismatch');
+  assert.equal(isStrictDoiRecoveryMatch(ericRecord, wrongCrossref), false);
+});
+
+test('stripHtmlTags strips real/escaped/double-encoded HTML tags while preserving math inequalities and numeric entities', () => {
+  assert.equal(
+    stripHtmlTags('&lt;b&gt;Examining the Relationships between Students&lt;/b&gt;&lt;b&gt;&lt;/b&gt;'),
+    'Examining the Relationships between Students'
+  );
+  assert.equal(stripHtmlTags('&amp;lt;b&amp;gt;Title&amp;lt;/b&amp;gt;'), 'Title');
+  assert.equal(
+    stripHtmlTags('<jats:p>Results showed <jats:italic>p</jats:italic> &lt; 0.05 vs Control &gt; 0.10.</jats:p>'),
+    'Results showed p < 0.05 vs Control > 0.10.'
+  );
+  assert.equal(
+    stripHtmlTags('Performance Scores: Group A < 50% and Group B > 80%'),
+    'Performance Scores: Group A < 50% and Group B > 80%'
+  );
+  assert.equal(
+    stripHtmlTags('Caf&#233; &amp; Na&#239;ve Bayes &#8212; Study'),
+    'Café & Naïve Bayes — Study'
+  );
+  assert.equal(stripHtmlTags('Zeliha Canan Özkan &amp; Asma Bani-Oraba'), 'Zeliha Canan Özkan & Asma Bani-Oraba');
+});
+
+test('isStrictDoiRecoveryMatch rejects erratum, retraction, correction, peer-review, and component types', () => {
+  const base = {
+    title: 'AI Education Beyond Computer Science: A Humanities-Led Hackathon Case Study',
+    authors: ['Jane Doe'],
+    year: '2026',
+    publisher: 'Cogent Education',
+  };
+  for (const type of ['erratum', 'retraction', 'correction', 'peer-review', 'component']) {
+    assert.equal(
+      isStrictDoiRecoveryMatch(base, {
+        doi: '10.1080/2331186x.2026.9999999',
+        title: base.title,
+        authors: base.authors,
+        year: base.year,
+        containerTitle: base.publisher,
+        type,
+      }),
+      false,
+      `Expected type "${type}" to be rejected`
+    );
+  }
+  assert.equal(
+    isStrictDoiRecoveryMatch(base, {
+      doi: '10.1080/2331186x.2026.2750058',
+      title: base.title,
+      authors: base.authors,
+      year: base.year,
+      containerTitle: base.publisher,
+      type: 'journal-article',
+    }),
+    true
+  );
+});
+
+test('isStrictDoiRecoveryMatch blocks short-title book-review containment, given-name collisions, and uncorroborated missing-author matches', () => {
+  // Short title contained inside a book review
+  assert.equal(
+    isStrictDoiRecoveryMatch(
+      {
+        title: 'Artificial Intelligence in Higher Education',
+        authors: ['John Smith'],
+        year: '2024',
+        publisher: 'Journal of Higher Education',
+      },
+      {
+        doi: '10.1000/review.2024.1',
+        title: 'Artificial Intelligence in Higher Education: A Book Review of Recent Volumes',
+        authors: ['John Smith'],
+        year: '2024',
+        containerTitle: 'Book Review Quarterly',
+        type: 'journal-article',
+      }
+    ),
+    false
+  );
+
+  // Given-name mismatch on same surname ("John Smith" vs "Mary Smith")
+  assert.equal(
+    isStrictDoiRecoveryMatch(
+      {
+        title: 'Adaptive AI Tutoring in Undergraduate Mathematics Courses',
+        authors: ['John Smith'],
+        year: '2025',
+        publisher: 'Computers & Education',
+      },
+      {
+        doi: '10.1000/other.2025.2',
+        title: 'Adaptive AI Tutoring in Undergraduate Mathematics Courses',
+        authors: ['Mary Smith', 'A. Lee', 'B. Wang', 'C. Ali', 'D. Kim'],
+        year: '2025',
+        containerTitle: 'Computers & Education',
+        type: 'journal-article',
+      }
+    ),
+    false
+  );
+
+  // Initial + surname still matches full name ("J. Smith" == "John Smith")
+  assert.equal(
+    isStrictDoiRecoveryMatch(
+      {
+        title: 'Adaptive AI Tutoring in Undergraduate Mathematics Courses',
+        authors: ['J. Smith'],
+        year: '2025',
+        publisher: 'Computers & Education',
+      },
+      {
+        doi: '10.1000/exact.2025.3',
+        title: 'Adaptive AI Tutoring in Undergraduate Mathematics Courses',
+        authors: ['John Smith'],
+        year: '2025',
+        containerTitle: 'Computers & Education',
+        type: 'journal-article',
+      }
+    ),
+    true
+  );
+
+  // Missing authors: rejected when journal conflicts or is missing, accepted when journal corroborates
+  const authorless = {
+    title: 'Adaptive AI Tutoring in Undergraduate Mathematics Courses',
+    authors: [],
+    year: '2025',
+    publisher: 'Computers & Education',
+  };
+  assert.equal(
+    isStrictDoiRecoveryMatch(authorless, {
+      doi: '10.1000/diffjournal.2025.4',
+      title: authorless.title,
+      authors: ['Someone Else'],
+      year: '2025',
+      containerTitle: 'Completely Different Journal',
+      type: 'journal-article',
+    }),
+    false
+  );
+  assert.equal(
+    isStrictDoiRecoveryMatch(authorless, {
+      doi: '10.1000/nojournal.2025.5',
+      title: authorless.title,
+      authors: ['Someone Else'],
+      year: '2025',
+      type: 'journal-article',
+    }),
+    false
+  );
+  assert.equal(
+    isStrictDoiRecoveryMatch(authorless, {
+      doi: '10.1000/samejournal.2025.6',
+      title: authorless.title,
+      authors: ['John Smith'],
+      year: '2025',
+      containerTitle: 'Computers & Education',
+      type: 'journal-article',
+    }),
+    true
+  );
+
+  // verifyDoiMetadataMatch also flags publisher mismatch when authors are missing
+  const fallbackCheck = verifyDoiMetadataMatch(authorless, {
+    title: authorless.title,
+    authors: ['Someone Else'],
+    year: '2025',
+    containerTitle: 'Journal of Marine Biology',
+  });
+  assert.equal(fallbackCheck.status, 'metadata_mismatch');
+  assert.ok(fallbackCheck.mismatchFields.includes('publisher'));
 });
 

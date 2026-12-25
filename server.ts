@@ -12,10 +12,12 @@ import {
   isApiRecordUrl,
   isGenericPublisherName,
   isPublicHttpUrl,
+  isStrictDoiRecoveryMatch,
   isValidPubYear,
   normalizeDoi,
   remapInlineCitations,
   resolvePrimarySourceUrl,
+  stripHtmlTags,
   validateCitationConsistency,
   verifyDoiMetadataMatch,
   verifySourceRecord,
@@ -27,17 +29,27 @@ import {
 } from './server/sourceValidation.ts';
 import {
   analyzeQueryConstraints,
+  classifyAiScope,
   classifyEvidenceAlignedRecency,
+  classifyPublicationFormat,
+  classifyStudyType,
+  computeTemporalCoverageNotice,
   detectResearchDomain,
+  enforceComparisonEvidenceGuard,
   enforceFindingEvidenceAlignment,
+  extractSampleAndDesignDetails,
+  isBookLikeFormat,
   parseRequestedDateRange,
   scoreSemanticRelevance,
+  type AiScope,
   type DateRangeSpec,
   type EducationLevel,
   type EvidenceTier,
   type MatchType,
   type PopulationMatch,
+  type PublicationFormat,
   type QueryProfile,
+  type SampleAndDesignDetails,
   type StudyType,
 } from './server/sourceRelevance.ts';
 import {
@@ -497,6 +509,8 @@ interface VerifiedSource {
   isGenericPublisher?: boolean;
   providerRawType?: string;
   educationLevels?: string[];
+  isbn?: string[];
+  doiRecovered?: boolean;
   studyType?: StudyType;
   studyTypeReason?: string;
   sourceEducationLevel?: EducationLevel;
@@ -504,6 +518,9 @@ interface VerifiedSource {
   contextNote?: string;
   matchType?: MatchType;
   missingConstraints?: string[];
+  aiScope?: AiScope;
+  publicationFormat?: PublicationFormat;
+  sampleDetails?: SampleAndDesignDetails;
 }
 
 function isHistoricalOrFoundationalQuery(rawQuery: string): boolean {
@@ -576,33 +593,18 @@ function isSafeHttpUrl(raw: unknown): raw is string {
   return isPublicHttpUrl(raw);
 }
 
-function stripHtmlTags(input: string): string {
-  return input
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&#39;|&apos;|&#x27;|&#8217;|&#8216;/gi, "'")
-    .replace(/&#8220;|&#8221;/g, '"')
-    .replace(/&#8211;|&#8212;/g, '-')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 function decodeOpenAlexAbstract(inv: unknown): string {
   if (!inv || typeof inv !== 'object') return '';
   const words: string[] = [];
   for (const [token, positions] of Object.entries(inv as Record<string, unknown>)) {
     if (!Array.isArray(positions)) continue;
     for (const pos of positions) {
-      if (typeof pos === 'number' && pos >= 0 && pos < 260) {
+      if (typeof pos === 'number' && pos >= 0 && pos < 420) {
         words[pos] = token;
       }
     }
   }
-  return words.filter(Boolean).join(' ').slice(0, 1000);
+  return words.filter(Boolean).join(' ').slice(0, 2000);
 }
 
 const EN_SEARCH_STOPWORDS = new Set([
@@ -1537,7 +1539,7 @@ async function fetchDoajProvider(query: string, limit: number): Promise<Provider
       url: candidateUrl,
       originalUrl: fulltextUrl && isSafeHttpUrl(fulltextUrl) ? fulltextUrl : undefined,
       doiUrl,
-      snippet: stripHtmlTags(b.abstract || '').slice(0, 1000),
+      snippet: stripHtmlTags(b.abstract || '').slice(0, 2000),
       authors: authors.length > 0 ? authors : undefined,
       doi,
       sourceType,
@@ -1562,7 +1564,7 @@ async function fetchDoajProvider(query: string, limit: number): Promise<Provider
 async function fetchEricProvider(query: string, limit: number): Promise<ProviderFetchResult> {
   const url = `https://api.ies.ed.gov/eric/?search=${encodeURIComponent(
     query
-  )}&format=json&rows=${limit}&fields=id,title,author,publicationdateyear,source,publisher,description,url,peerreviewed,publicationtype,educationlevel`;
+  )}&format=json&rows=${limit}&fields=id,title,author,publicationdateyear,source,publisher,description,url,isbn,peerreviewed,publicationtype,educationlevel`;
   const resp = await fetchWithStatus(url, 5500);
   if (resp.status === 429) {
     return { provider: 'ERIC', status: 'rate_limited', items: [], invalidCount: 0 };
@@ -1581,6 +1583,7 @@ async function fetchEricProvider(query: string, limit: number): Promise<Provider
         publisher?: string;
         description?: string;
         url?: string;
+        isbn?: string[];
         peerreviewed?: string;
         publicationtype?: string[];
         educationlevel?: string[];
@@ -1623,6 +1626,9 @@ async function fetchEricProvider(query: string, limit: number): Promise<Provider
     const eduLevels = Array.isArray(item.educationlevel)
       ? item.educationlevel.map((e) => String(e).trim()).filter(Boolean)
       : undefined;
+    const isbn = Array.isArray(item.isbn)
+      ? item.isbn.map((x) => String(x).trim()).filter(Boolean)
+      : undefined;
     const baseType: ResearchSourceType =
       item.peerreviewed === 'T'
         ? 'peer_reviewed'
@@ -1638,7 +1644,7 @@ async function fetchEricProvider(query: string, limit: number): Promise<Provider
       url: candidateUrl,
       originalUrl: rawOriginalUrl,
       doiUrl,
-      snippet: stripHtmlTags(item.description || '').slice(0, 1000),
+      snippet: stripHtmlTags(item.description || '').slice(0, 2000),
       authors: authors.length > 0 ? authors : undefined,
       doi,
       sourceType,
@@ -1646,6 +1652,7 @@ async function fetchEricProvider(query: string, limit: number): Promise<Provider
       authorityScore: computeAuthorityScore(candidateUrl, publisher, sourceType) + (item.peerreviewed === 'T' ? 2 : 1),
       providerRawType: pubTypes || undefined,
       educationLevels: eduLevels && eduLevels.length > 0 ? eduLevels : undefined,
+      isbn: isbn && isbn.length > 0 ? isbn : undefined,
       isGenericPublisher: isGenericPublisherName(publisher),
     };
     if (verifySourceRecord(candidate)) {
@@ -1733,7 +1740,7 @@ async function fetchSemanticScholarProvider(query: string, limit: number): Promi
       url: candidateUrl,
       originalUrl,
       doiUrl,
-      snippet: stripHtmlTags(item.abstract || '').slice(0, 1000),
+      snippet: stripHtmlTags(item.abstract || '').slice(0, 2000),
       authors: authors.length > 0 ? authors : undefined,
       doi,
       sourceType,
@@ -1814,7 +1821,7 @@ async function fetchEuropePmcProvider(query: string, limit: number): Promise<Pro
         url: candidateUrl,
         originalUrl,
         doiUrl,
-        snippet: stripHtmlTags(item.abstractText || '').slice(0, 1000),
+        snippet: stripHtmlTags(item.abstractText || '').slice(0, 2000),
         authors: authors.length > 0 ? authors : undefined,
         doi,
         sourceType,
@@ -1874,7 +1881,7 @@ async function fetchArxivProvider(query: string, limit: number): Promise<Provide
       publisher: 'arXiv',
       year: pubMatch?.[1] && isValidPubYear(pubMatch[1]) ? pubMatch[1] : 'N/A',
       url: rawId,
-      snippet: stripHtmlTags(summaryMatch?.[1] ?? '').slice(0, 1000),
+      snippet: stripHtmlTags(summaryMatch?.[1] ?? '').slice(0, 2000),
       authors: authors.length > 0 ? authors : undefined,
       sourceType: 'preprint',
       originalUrl: rawId,
@@ -1959,7 +1966,7 @@ async function fetchWorldBankProvider(
     const publisher = item.docty
       ? `World Bank (${stripHtmlTags(item.docty)})`
       : 'World Bank';
-    const abstractText = item.abstracts?.['cdata!'] ? stripHtmlTags(item.abstracts['cdata!']).slice(0, 1000) : '';
+    const abstractText = item.abstracts?.['cdata!'] ? stripHtmlTags(item.abstracts['cdata!']).slice(0, 2000) : '';
     const candidate: VerifiedSource = {
       id: `src-${randomUUID()}`,
       title,
@@ -2004,7 +2011,94 @@ async function fetchWikipediaProvider(query: string, useArabic: boolean, limit: 
 
 const crossrefCache = new Map<string, { status: DoiVerificationStatus; meta?: CrossrefWorkMetadata; expiresAt: number }>();
 
-async function verifySingleDoiWithCrossref(src: VerifiedSource): Promise<void> {
+function parseCrossrefMessage(msg: {
+  DOI?: string;
+  type?: string;
+  abstract?: string;
+  title?: string[];
+  author?: Array<{ given?: string; family?: string; name?: string }>;
+  published?: { 'date-parts'?: number[][] };
+  'published-print'?: { 'date-parts'?: number[][] };
+  'published-online'?: { 'date-parts'?: number[][] };
+  issued?: { 'date-parts'?: number[][] };
+  'container-title'?: string[];
+  URL?: string;
+}): CrossrefWorkMetadata {
+  const regYear =
+    msg?.published?.['date-parts']?.[0]?.[0] ??
+    msg?.['published-print']?.['date-parts']?.[0]?.[0] ??
+    msg?.['published-online']?.['date-parts']?.[0]?.[0] ??
+    msg?.issued?.['date-parts']?.[0]?.[0];
+  return {
+    doi: normalizeDoi(msg?.DOI),
+    type: typeof msg?.type === 'string' ? msg.type.toLowerCase() : undefined,
+    abstract: typeof msg?.abstract === 'string' ? stripHtmlTags(msg.abstract).slice(0, 2000) : undefined,
+    title: Array.isArray(msg?.title) ? stripHtmlTags(msg.title[0] || '') : undefined,
+    authors: Array.isArray(msg?.author)
+      ? msg.author
+          .map((a) => [a.given, a.family].filter(Boolean).join(' ').trim() || (a.name || '').trim())
+          .filter(Boolean)
+      : undefined,
+    year: regYear ? String(regYear) : undefined,
+    containerTitle: Array.isArray(msg?.['container-title']) ? msg['container-title'][0] : undefined,
+    url: typeof msg?.URL === 'string' ? msg.URL : undefined,
+  };
+}
+
+function applyCrossrefEnrichment(src: VerifiedSource, meta: CrossrefWorkMetadata): void {
+  if (meta.url && isSafeHttpUrl(meta.url) && !src.originalUrl) {
+    src.originalUrl = meta.url;
+  }
+  // Preserve structured Crossref type (e.g. edited-book, book, book-chapter, journal-article)
+  if (meta.type) {
+    src.providerRawType = src.providerRawType
+      ? `${src.providerRawType} ${meta.type}`
+      : meta.type;
+  }
+  // Enrich abstract if Crossref carries a richer abstract (e.g. including post-exclusion final sample size)
+  if (meta.abstract && meta.abstract.length > 80) {
+    if (!src.snippet || meta.abstract.length > src.snippet.length + 60) {
+      src.snippet = meta.abstract.slice(0, 2000);
+    } else if (
+      /\b(exclud|valid|final sample|usable)\b/i.test(meta.abstract) &&
+      !/\b(exclud|valid|final sample|usable)\b/i.test(src.snippet)
+    ) {
+      src.snippet = `${src.snippet} ${meta.abstract}`.slice(0, 2000);
+    }
+  }
+}
+
+const CROSSREF_TOTAL_BUDGET_MS = 12_000;
+
+async function fetchCrossrefWithRetry(
+  url: string,
+  timeoutMs: number,
+  deadlineAt?: number
+): Promise<{ status: number; text: string | null }> {
+  const remainingFirst = deadlineAt ? deadlineAt - Date.now() : timeoutMs;
+  if (remainingFirst < 600) {
+    return { status: 0, text: null };
+  }
+  const first = await fetchWithStatus(url, Math.min(timeoutMs, remainingFirst));
+  if (first.status !== 429) return first;
+
+  const backoffMs = 650;
+  const remainingAfter = deadlineAt ? deadlineAt - Date.now() : timeoutMs + backoffMs;
+  if (remainingAfter < backoffMs + 600) {
+    return first;
+  }
+  await new Promise((resolve) => setTimeout(resolve, backoffMs));
+  const remainingRetry = deadlineAt ? deadlineAt - Date.now() : timeoutMs;
+  if (remainingRetry < 600) {
+    return first;
+  }
+  return fetchWithStatus(url, Math.min(timeoutMs, remainingRetry));
+}
+
+async function verifySingleDoiWithCrossref(
+  src: VerifiedSource,
+  deadlineAt?: number
+): Promise<void> {
   if (!src.doi) return;
   const key = src.doi.toLowerCase();
   const cached = crossrefCache.get(key);
@@ -2015,9 +2109,14 @@ async function verifySingleDoiWithCrossref(src: VerifiedSource): Promise<void> {
     status = cached.status;
     meta = cached.meta;
   } else {
-    const resp = await fetchWithStatus(
+    if (deadlineAt && deadlineAt - Date.now() < 800) {
+      src.doiVerification = 'unavailable';
+      return;
+    }
+    const resp = await fetchCrossrefWithRetry(
       `https://api.crossref.org/works/${encodeURIComponent(src.doi)}`,
-      3000
+      5500,
+      deadlineAt
     );
     if (resp.status === 404) {
       status = 'not_found';
@@ -2026,39 +2125,14 @@ async function verifySingleDoiWithCrossref(src: VerifiedSource): Promise<void> {
       status = 'unavailable';
     } else {
       try {
-        const parsed = JSON.parse(resp.text) as {
-          message?: {
-            title?: string[];
-            author?: Array<{ given?: string; family?: string; name?: string }>;
-            published?: { 'date-parts'?: number[][] };
-            'published-print'?: { 'date-parts'?: number[][] };
-            'published-online'?: { 'date-parts'?: number[][] };
-            issued?: { 'date-parts'?: number[][] };
-            'container-title'?: string[];
-            URL?: string;
-          };
-        };
-        const msg = parsed?.message;
-        const regYear =
-          msg?.published?.['date-parts']?.[0]?.[0] ??
-          msg?.['published-print']?.['date-parts']?.[0]?.[0] ??
-          msg?.['published-online']?.['date-parts']?.[0]?.[0] ??
-          msg?.issued?.['date-parts']?.[0]?.[0];
-        meta = {
-          title: Array.isArray(msg?.title) ? stripHtmlTags(msg.title[0] || '') : undefined,
-          authors: Array.isArray(msg?.author)
-            ? msg.author
-                .map((a) => [a.given, a.family].filter(Boolean).join(' ').trim() || (a.name || '').trim())
-                .filter(Boolean)
-            : undefined,
-          year: regYear ? String(regYear) : undefined,
-          containerTitle: Array.isArray(msg?.['container-title']) ? msg['container-title'][0] : undefined,
-        };
-        if (msg?.URL && isSafeHttpUrl(msg.URL) && !src.originalUrl) {
-          src.originalUrl = msg.URL;
+        const parsed = JSON.parse(resp.text) as { message?: Parameters<typeof parseCrossrefMessage>[0] };
+        if (!parsed?.message) {
+          status = 'unavailable';
+        } else {
+          meta = parseCrossrefMessage(parsed.message);
+          status = 'verified_match';
+          crossrefCache.set(key, { status, meta, expiresAt: Date.now() + 30 * 60_000 });
         }
-        status = 'verified_match';
-        crossrefCache.set(key, { status, meta, expiresAt: Date.now() + 30 * 60_000 });
       } catch {
         status = 'unavailable';
       }
@@ -2075,6 +2149,7 @@ async function verifySingleDoiWithCrossref(src: VerifiedSource): Promise<void> {
     return;
   }
 
+  applyCrossrefEnrichment(src, meta);
   const check = verifyDoiMetadataMatch(src, meta);
   src.doiVerification = check.status;
   if (check.mismatchFields.length > 0) {
@@ -2085,10 +2160,101 @@ async function verifySingleDoiWithCrossref(src: VerifiedSource): Promise<void> {
   }
 }
 
-async function verifySourcesDoiMetadata(sources: VerifiedSource[]): Promise<void> {
-  const withDoi = sources.filter((s) => Boolean(s.doi));
-  if (withDoi.length === 0) return;
-  await Promise.allSettled(withDoi.map((s) => verifySingleDoiWithCrossref(s)));
+const doiRecoveryCache = new Map<string, { meta?: CrossrefWorkMetadata; expiresAt: number }>();
+
+/**
+ * Attempts to recover a missing DOI (e.g. from ERIC records that omit the DOI field)
+ * via Crossref bibliographic title search. Attaches a DOI ONLY when the candidate passes
+ * isStrictDoiRecoveryMatch() (type, title, authors/journal corroboration, and year) — never guesses.
+ */
+async function recoverMissingDoiWithCrossref(
+  src: VerifiedSource,
+  deadlineAt?: number
+): Promise<void> {
+  if (src.doi || !src.title || src.title.trim().length < 12) return;
+  if (src.sourceType !== 'peer_reviewed' && !/journal/i.test(src.providerRawType || '')) return;
+
+  const cacheKey = `${src.title.toLowerCase().trim()}|${src.year}`;
+  let matchedMeta: CrossrefWorkMetadata | undefined;
+  const cached = doiRecoveryCache.get(cacheKey);
+
+  if (cached && cached.expiresAt > Date.now()) {
+    matchedMeta = cached.meta;
+  } else {
+    if (deadlineAt && deadlineAt - Date.now() < 1500) {
+      return;
+    }
+    const queryStr = [src.title, src.authors?.[0] || ''].filter(Boolean).join(' ').slice(0, 220);
+    const resp = await fetchCrossrefWithRetry(
+      `https://api.crossref.org/works?query.bibliographic=${encodeURIComponent(queryStr)}&rows=3&select=DOI,title,author,published,published-print,published-online,issued,container-title,type,URL,abstract`,
+      9000,
+      deadlineAt
+    );
+    if (!resp.text) return;
+    try {
+      const parsed = JSON.parse(resp.text) as {
+        message?: { items?: Array<Parameters<typeof parseCrossrefMessage>[0]> };
+      };
+      const items = Array.isArray(parsed?.message?.items) ? parsed.message.items : [];
+      for (const item of items) {
+        const meta = parseCrossrefMessage(item);
+        if (isStrictDoiRecoveryMatch(src, meta)) {
+          matchedMeta = meta;
+          break;
+        }
+      }
+      doiRecoveryCache.set(cacheKey, { meta: matchedMeta, expiresAt: Date.now() + 30 * 60_000 });
+    } catch {
+      return;
+    }
+  }
+
+  if (matchedMeta?.doi) {
+    if (!src.originalUrl && src.url && !/^https?:\/\/(?:dx\.)?doi\.org\//i.test(src.url)) {
+      src.originalUrl = src.url;
+    }
+    src.doi = matchedMeta.doi;
+    src.doiUrl = buildDoiUrl(matchedMeta.doi);
+    src.doiVerification = 'verified_match';
+    src.doiRecovered = true;
+    applyCrossrefEnrichment(src, matchedMeta);
+    if (src.missingFields) {
+      const remaining = src.missingFields.filter((f) => f !== 'doi');
+      src.missingFields = remaining.length > 0 ? remaining : undefined;
+    }
+  }
+}
+
+async function verifySourcesDoiMetadata(
+  sources: VerifiedSource[],
+  totalBudgetMs = CROSSREF_TOTAL_BUDGET_MS
+): Promise<void> {
+  if (sources.length === 0) return;
+  const deadlineAt = Date.now() + totalBudgetMs;
+  const concurrency = 2;
+  let nextIdx = 0;
+  const worker = async () => {
+    while (nextIdx < sources.length) {
+      if (Date.now() >= deadlineAt - 600) {
+        break;
+      }
+      const idx = nextIdx++;
+      const s = sources[idx];
+      try {
+        if (s.doi) {
+          await verifySingleDoiWithCrossref(s, deadlineAt);
+        } else {
+          await recoverMissingDoiWithCrossref(s, deadlineAt);
+        }
+      } catch {
+        // Keep source intact on individual Crossref verification failure
+      }
+      if (nextIdx < sources.length && deadlineAt - Date.now() > 800) {
+        await new Promise((resolve) => setTimeout(resolve, 180));
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, sources.length) }, () => worker()));
 }
 
 async function retrieveVerifiedSources(
@@ -2395,8 +2561,31 @@ async function retrieveVerifiedSources(
     selected.push(entry.src);
   }
 
-  // Verify DOI metadata consistency (title, authors, year) against Crossref in parallel
+  // Verify existing DOIs and attempt strict Crossref recovery for missing DOIs in parallel
   await verifySourcesDoiMetadata(selected);
+
+  // Re-evaluate format, methodology, AI scope, and sample details AFTER Crossref enrichment
+  // (e.g. Crossref identifies edited-book / book-chapter or provides richer abstract with exclusions)
+  for (const s of selected) {
+    s.publicationFormat = classifyPublicationFormat(s);
+    const reTyped = classifyStudyType(s);
+    s.studyType = reTyped.studyType;
+    s.studyTypeReason = reTyped.reason;
+    s.aiScope = classifyAiScope(s);
+    s.sampleDetails = extractSampleAndDesignDetails(`${s.title} ${s.snippet}`);
+    if (isBookLikeFormat(s.publicationFormat) && s.evidenceTier === 'direct') {
+      s.evidenceTier = 'supporting';
+      s.contextNote = replyInArabic
+        ? 'كتاب أكاديمي / مجلد محرر / فصل — يُستخدم كمرجع ثانوي وليس دليلاً ميدانياً تجريبياً مباشراً.'
+        : 'Academic book / edited volume / chapter — secondary reference, NOT direct empirical field evidence.';
+    } else if (queryProfile.aiScopeRequired === 'generative_ai' && s.aiScope === 'general_ai') {
+      if (s.evidenceTier === 'direct') s.evidenceTier = 'supporting';
+      const aiNote = replyInArabic
+        ? 'تتناول الدراسة الذكاء الاصطناعي عموماً وليس الذكاء الاصطناعي التوليدي (GenAI) تحديداً.'
+        : 'Addresses general AI rather than Generative AI/LLMs specifically.';
+      s.contextNote = s.contextNote ? `${s.contextNote} ${aiNote}` : aiNote;
+    }
+  }
 
   // Exact unique-record invariant: found.total === accepted.total + rejected.total
   // where rejected.total = unrelated + lowQualityOrWiki (duplicate & invalidMetadata are pre-unique).
@@ -2413,8 +2602,13 @@ async function retrieveVerifiedSources(
     const isExactConstrained =
       !queryProfile.hasStrictConstraints ||
       (s.evidenceTier === 'direct' && s.matchType === 'exact_constrained');
+    const notBookLike = !isBookLikeFormat(s.publicationFormat);
+    const aiScopeOk =
+      queryProfile.aiScopeRequired !== 'generative_ai' || s.aiScope === 'generative_ai';
     if (
       popAligned &&
+      notBookLike &&
+      aiScopeOk &&
       isExactConstrained &&
       (s.sourceType === 'peer_reviewed' || s.sourceType === 'institution') &&
       (queryProfile.hasStrictConstraints
@@ -2944,8 +3138,12 @@ async function startServer() {
                   .filter(Boolean)
                   .join(' | ');
                 const flagLine = qualityFlags ? `\nMetadata Flags: ${qualityFlags}` : '';
+                const formatLine = s.publicationFormat ? ` | Format: ${s.publicationFormat}` : '';
+                const aiScopeLine = s.aiScope ? ` | AI Scope: ${s.aiScope}` : '';
+                const sampleSummary = replyInArabic ? s.sampleDetails?.summaryAr : s.sampleDetails?.summaryEn;
+                const sampleLine = sampleSummary ? `\nSample/Design Verified Facts: ${sampleSummary}` : '';
                 const excerptLine = s.snippet ? `\nAbstract/Excerpt: ${s.snippet}` : '';
-                return `[${citationNum}] "${s.title}"\nEvidence Tier: ${tierTag} | Study Type: ${studyTag} | Population Match: ${popTag} | Date Fit: ${recencyTag}\nPublication: ${s.publisher} (${s.year}) | Type: ${s.sourceType}${subtopicLine}${contextLine}${authorsLine}${doiLine}${originalUrlLine}${flagLine}\nURL: ${resolvePrimarySourceUrl(s) || s.url}${excerptLine}`;
+                return `[${citationNum}] "${s.title}"\nEvidence Tier: ${tierTag} | Study Type: ${studyTag}${formatLine}${aiScopeLine} | Population Match: ${popTag} | Date Fit: ${recencyTag}\nPublication: ${s.publisher} (${s.year}) | Type: ${s.sourceType}${subtopicLine}${contextLine}${sampleLine}${authorsLine}${doiLine}${originalUrlLine}${flagLine}\nURL: ${resolvePrimarySourceUrl(s) || s.url}${excerptLine}`;
               })
               .join('\n\n')
           : 'No verified academic or institutional public references were retrieved for this query.';
@@ -2953,18 +3151,18 @@ async function startServer() {
       const isDeep = depth === 'deep';
       const depthSpec = isDeep
         ? `MODE: DEEP RESEARCH (rigorous, balanced, citation-grounded analytical synthesis).
-- summary: 2 comprehensive paragraphs (6-8 substantive sentences total). Clearly distinguish established facts from research findings (citing [n] where directly supported by the numbered references) and analytical interpretation. Distinguish recent evidence${dateRange.label ? ` (${dateRange.label})` : ' (2022-2026)'} from older foundational studies, AND clearly state if direct studies matching the exact target population (e.g., higher education / university students) are limited or insufficient.
-- findings: 6 to 8 specific, concrete findings. Prefix each finding accurately according to its evidence basis, methodology (studyType), tier, AND time period:
-  - English: "Verified finding [n]: ..." ONLY when citing a DIRECT (or clearly qualified SUPPORTING) recent peer_reviewed/institution source matching the target population whose actual abstract supports that claim; "Literature review [n]:" for review/meta-analysis sources; "Theoretical framework [n]:" for conceptual/proposal papers; "Foundational study [n] (YYYY):" or "Earlier study [n] (YYYY):" for pre-range older works; "Contextual background [n]:" when citing a CONTEXTUAL source (including K-12 studies on a higher-education query); "General analysis:" when unsupported.
-  - Arabic: "نتيجة بحثية [n]: ..." فقط عند الاستناد إلى مصدر مباشر (أو داعم) حديث محكّم/مؤسسي مطابق لسكان الدراسة؛ أو "مراجعة أدبية [n]:" للمراجعات الأدبية والتحليل البعدي؛ أو "إطار نظري [n]:" للأطر النظرية والمقترحات التقنية؛ أو "دراسة تأسيسية [n] (YYYY):" / "دراسة سابقة [n] (YYYY):" للأعمال الأقدم؛ أو "سياق عام [n]:" عند الاستناد لمصدر سياقي (مثل دراسات المدارس لسؤال جامعي)؛ أو "تحليل عام:" عند غياب مصدر مباشر.
-- analysis: 2 to 3 detailed, balanced comparative paragraphs that MUST synthesize ACROSS studies rather than repeating generic summaries: explicitly compare what studies AGREE on, where their findings/conclusions DIVERGE (and why—e.g. different populations, disciplines, regions, or methods), study LIMITATIONS (small samples, single-institution scope, self-report surveys, theoretical-only proposals, unknown methodology, or conflicting metadata flags), and context-dependent recommendations.
-- comparison: 4 to 5 balanced comparative rows showing genuine strengths AND limitations across different evaluation criteria. In each row, primaryOption is the option RECOMMENDED SPECIFICALLY for that criterion. NEVER automatically recommend AI in every row—different criteria MUST recommend different options where appropriate.
+- summary: 2 comprehensive paragraphs (6-8 substantive sentences total). Clearly distinguish established facts from research findings (citing [n] where directly supported by the numbered references) and analytical interpretation. Distinguish recent evidence${dateRange.label ? ` (${dateRange.label})` : ' (2022-2026)'} from older foundational studies, AND clearly state if direct studies matching the exact target population or Generative AI scope are limited or insufficient.
+- findings: 6 to 8 specific, concrete findings. Prefix each finding accurately according to its evidence basis, format, methodology (studyType), tier, AND time period:
+  - English: "Verified finding [n]: ..." ONLY when citing a DIRECT (or clearly qualified SUPPORTING) recent peer_reviewed/institution journal article matching the target population whose actual abstract supports that claim; "Literature review [n]:" for review/meta-analysis sources; "Academic book/chapter [n]:" for book/edited_book/book_chapter sources; "Theoretical framework [n]:" for conceptual/proposal papers; "Foundational study [n] (YYYY):" or "Earlier study [n] (YYYY):" for pre-range older works; "Contextual background [n]:" when citing a CONTEXTUAL source (including K-12 studies on a higher-education query); "General analysis:" when unsupported.
+  - Arabic: "نتيجة بحثية [n]: ..." فقط عند الاستناد إلى مقالة بحثية حديثة محكّمة/مؤسسية مباشرة (أو داعمة) مطابقة لسكان الدراسة؛ أو "مراجعة أدبية [n]:" للمراجعات الأدبية والتحليل البعدي؛ أو "كتاب أكاديمي / فصل مرجعي [n]:" للكتب والمجلدات المحررة والفصول؛ أو "إطار نظري [n]:" للأطر النظرية والمقترحات التقنية؛ أو "دراسة تأسيسية [n] (YYYY):" / "دراسة سابقة [n] (YYYY):" للأعمال الأقدم؛ أو "سياق عام [n]:" عند الاستناد لمصدر سياقي؛ أو "تحليل عام:" عند غياب مصدر مباشر.
+- analysis: 2 to 3 detailed, balanced comparative paragraphs that MUST synthesize ACROSS studies rather than repeating generic summaries: explicitly compare what studies AGREE on, where their findings/conclusions DIVERGE (and why—e.g. different populations, disciplines, regions, or methods), study LIMITATIONS (initial vs final sample sizes, exclusions, small samples, single-institution scope, self-report surveys, books vs empirical articles, general AI vs Generative AI, unknown methodology, or conflicting metadata flags), and context-dependent recommendations.
+- comparison: 4 to 5 balanced comparative rows showing genuine strengths AND limitations across different evaluation criteria. NEVER declare an option "الأنسب" / "الأفضل" / "best" / "optimal" unless direct head-to-head comparative studies support that judgment; otherwise label it neutrally as context-dependent / awaiting direct comparative evidence.
 - followUps: 4 to 5 sharp, specific follow-up research questions.`
         : `MODE: CONCISE SUMMARY (fast executive brief).
-- summary: 1 crisp paragraph (2-3 direct sentences) answering the research question clearly, citing [n] only when directly supported and noting any lack of direct target-population studies.
-- findings: exactly 3 concise, high-signal findings (citing [n] where directly supported, distinguishing reviews/theoretical/contextual/older studies from empirical findings, or noting general analysis when unsupported).
+- summary: 1 crisp paragraph (2-3 direct sentences) answering the research question clearly, citing [n] only when directly supported and noting any lack of direct target-population or GenAI-specific studies.
+- findings: exactly 3 concise, high-signal findings (citing [n] where directly supported, copying exact sample/case counts, distinguishing books/reviews/theoretical/contextual/older studies from empirical findings, or noting general analysis when unsupported).
 - analysis: 1 compact, balanced comparative paragraph (3-4 sentences) comparing study agreements/differences, key limitations, and avoiding broad generalization.
-- comparison: 2 focused, balanced comparative rows (recommend the best-fit option specifically for each criterion—do not automatically recommend the same option in both rows).
+- comparison: 2 focused, balanced comparative rows (do NOT declare "الأنسب"/"الأفضل"/"best" without direct comparative studies; keep framing context-dependent).
 - followUps: 2 practical follow-up questions.`;
 
       const constraintLabelsList = [
@@ -2993,13 +3191,18 @@ STRICT EVIDENCE, METHODOLOGY & INTEGRITY RULES:
    - Distinguish empirical, descriptive_qualitative, literature_review, theoretical_framework, and unknown. Do NOT invent a methodology if Study Type is "unknown".
    - NEVER present a CONTEXTUAL source (e.g., K-12 school paper on a university query) or a theoretical framework as direct empirical proof.
 5. NO OVERGENERALIZATION: NEVER generalize findings from a limited sample, single university, survey, or narrow context to "all universities", "all students", "جميع الجامعات", or "كافة الطلاب". State the study scope/limitation explicitly.
-6. SYNTHESIS QUALITY: Compare real findings across cited studies — explicitly state points of agreement, divergence, and methodological or population limitations. If direct studies matching the question are insufficient, explicitly declare that instead of padding claims with weak/adjacent studies.
-7. Add inline citation markers like [1] or [1, 2] ONLY next to statements genuinely supported by those exact verified references. Do not cite a reference marked relevant=false.
-8. Respect the requested date range: clearly distinguish recent evidence from older foundational/earlier research (pre-range).
-9. If any reference has Metadata Flags (Conflicts or Missing or DOI Check: metadata_mismatch), do not claim its conflicted field as fully verified.
-10. Provide balanced, critical comparisons: do NOT portray AI or emerging approaches as automatically superior to traditional/established methods; vary which option is recommended in primaryOption based on each specific evaluation criterion.${
+6. EXACT NUMERIC, SAMPLE & AI-SCOPE FIDELITY:
+   - Copy exact case counts, participant counts, and numbers verbatim from "Sample/Design Verified Facts" or the abstract (e.g. if an abstract states 18 cases, write 18—NEVER 19).
+   - When both initial/recruited sample and final analyzed sample (after exclusions) are reported, state BOTH clearly. When only one count appears in the abstract, note that post-exclusion counts are not specified in the abstract.
+   - Distinguish "general_ai" from "generative_ai" (LLMs/ChatGPT). NEVER describe a general AI paper as specifically studying Generative AI.
+   - Distinguish books, edited volumes, and book chapters ("book"/"edited_book"/"book_chapter") from empirical journal articles—NEVER present a book as direct field evidence.
+7. SYNTHESIS QUALITY: Compare real findings across cited studies — explicitly state points of agreement, divergence, and methodological or population limitations. If direct studies matching the question are insufficient, explicitly declare that instead of padding claims with weak/adjacent studies.
+8. Add inline citation markers like [1] or [1, 2] ONLY next to statements genuinely supported by those exact verified references. Do not cite a reference marked relevant=false.
+9. Respect the requested date range: clearly distinguish recent evidence from older foundational/earlier research (pre-range).
+10. If any reference has Metadata Flags (Conflicts or Missing or DOI Check: metadata_mismatch), do not claim its conflicted field as fully verified.
+11. Provide balanced, critical comparisons: do NOT portray AI or emerging approaches as automatically superior to traditional/established methods, and NEVER use preferential judgments ("الأنسب", "الأفضل", "best", "optimal") without direct head-to-head comparative evidence.${
   replyInArabic
-    ? '\n11. Use pure, grammatically accurate Modern Standard Arabic script ONLY—never embed foreign script characters (such as Hebrew, Cyrillic, or Greek glyphs) inside Arabic words, and maintain proper gender agreement (e.g. "النموذج الهجين" not "النموذج الهجينة").'
+    ? '\n12. Use pure, grammatically accurate Modern Standard Arabic script ONLY—never embed foreign script characters (such as Hebrew, Cyrillic, or Greek glyphs) inside Arabic words, and maintain proper gender agreement (e.g. "النموذج الهجين" not "النموذج الهجينة").'
     : ''
 }
 
@@ -3405,9 +3608,34 @@ ${sourceContextBlock}`;
       // Programmatic evidence-to-claim alignment guard:
       // Downgrade unsupported claims, contextual-only "Verified findings", theoretical-as-empirical claims,
       // overgeneralizing claims, and pre-range "recent" labels.
+      const alignmentSources = finalSources.map((s) => {
+        const meta = verifiedSources.find((v) => v.id === s.id);
+        return {
+          ...s,
+          publicationFormat: meta?.publicationFormat,
+          snippet: meta?.snippet,
+        };
+      });
+
       const remappedFindings = rawRemappedFindings.map((finding) =>
-        enforceFindingEvidenceAlignment(finding, finalSources, replyInArabic)
+        enforceFindingEvidenceAlignment(finding, alignmentSources, replyInArabic)
       );
+
+      const comparisonGuard = enforceComparisonEvidenceGuard(
+        normalizeComparisonRows(parsed.comparison),
+        alignmentSources,
+        replyInArabic
+      );
+
+      const temporalNotice = computeTemporalCoverageNotice(alignmentSources, dateRange, replyInArabic);
+      const combinedNoticeParts = [
+        insufficientSourcesNotice,
+        temporalNotice,
+        comparisonGuard.warning,
+      ].filter((part): part is string => Boolean(part && part.trim().length > 0));
+      const finalInsufficientNotice =
+        combinedNoticeParts.length > 0 ? combinedNoticeParts.join(' ') : undefined;
+
       const consistency = validateCitationConsistency(
         [remappedSummary, remappedAnalysis, ...remappedFindings],
         finalSources.length
@@ -3441,13 +3669,13 @@ ${sourceContextBlock}`;
           summary: remappedSummary,
           analysis: remappedAnalysis,
           findings: remappedFindings,
-          comparison: normalizeComparisonRows(parsed.comparison),
+          comparison: comparisonGuard.rows,
           followUps: Array.isArray(parsed.followUps)
             ? parsed.followUps.map((f) => String(f).trim()).filter(Boolean)
             : [],
           sources: finalSources,
           dateRangeLabel: dateRange.label,
-          insufficientSourcesNotice,
+          insufficientSourcesNotice: finalInsufficientNotice,
           sourceDiagnostics: finalDiagnostics,
         },
       });

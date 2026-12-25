@@ -61,6 +61,8 @@ export interface RelevanceCandidate {
   isWikipedia?: boolean;
   providerRawType?: string;
   educationLevels?: string[];
+  doi?: string;
+  isbn?: string[];
 }
 
 export type MatchType =
@@ -78,6 +80,29 @@ export interface ConstraintItem {
   required: boolean;
 }
 
+export type AiScope = 'generative_ai' | 'general_ai' | 'non_ai';
+
+export type PublicationFormat =
+  | 'journal_article'
+  | 'edited_book'
+  | 'book'
+  | 'book_chapter'
+  | 'review_article'
+  | 'conference_paper'
+  | 'report'
+  | 'preprint'
+  | 'unknown';
+
+export interface SampleAndDesignDetails {
+  initialSample?: number;
+  finalSample?: number;
+  excludedCount?: number;
+  caseCount?: number;
+  designLabel?: string;
+  summaryEn?: string;
+  summaryAr?: string;
+}
+
 export interface QueryProfile {
   coreTopic: string[];
   disciplines: ConstraintItem[];
@@ -85,6 +110,7 @@ export interface QueryProfile {
   geographies: ConstraintItem[];
   technicalMethodConstraints: ConstraintItem[];
   hasStrictConstraints: boolean;
+  aiScopeRequired?: 'generative_ai' | 'general_ai' | 'none';
 }
 
 export interface ConstraintEvaluation {
@@ -113,6 +139,9 @@ export interface SemanticRelevanceResult {
   studyTypeReason: string;
   queryProfile?: QueryProfile;
   constraintEval?: ConstraintEvaluation;
+  aiScope?: AiScope;
+  publicationFormat?: PublicationFormat;
+  sampleDetails?: SampleAndDesignDetails;
 }
 
 interface ConceptGroup {
@@ -877,16 +906,212 @@ export function detectSourceEducationLevel(src: Pick<RelevanceCandidate, 'title'
   return 'unknown';
 }
 
+const GENAI_REGEX =
+  /\b(generative ai|generative artificial intelligence|gen\s*ai|genai|chatgpt|gpt[- ]?[345o]|large language model|large language models|llms?|foundation model|foundation models|diffusion model|text[- ]to[- ]image|claude|gemini|copilot|prompt engineering)\b|(?:الذكاء الاصطناعي التوليدي|توليدي|النماذج اللغوية الكبيرة|نموذج لغوي كبير|شات جي بي تي|تشات جي بي تي|جي بي تي)/i;
+
+const GENERAL_AI_REGEX =
+  /\b(artificial intelligence|\bai\b|machine learning|deep learning|neural network|intelligent tutoring|adaptive learning|ai literacy|ai tool|ai tools|ai adoption)\b|(?:الذكاء الاصطناعي|ذكاء اصطناعي|تعلم الآلة|تعلم آلي|التعلم العميق)/i;
+
+export function queryRequestsGenerativeAi(rawQuery: string): boolean {
+  return GENAI_REGEX.test(rawQuery || '');
+}
+
+export function classifyAiScope(src: Pick<RelevanceCandidate, 'title' | 'snippet'>): AiScope {
+  const text = `${src.title || ''} ${src.snippet || ''}`;
+  if (GENAI_REGEX.test(text)) return 'generative_ai';
+  if (GENERAL_AI_REGEX.test(text)) return 'general_ai';
+  return 'non_ai';
+}
+
+export function classifyPublicationFormat(
+  src: Pick<RelevanceCandidate, 'title' | 'snippet'> &
+    Partial<Pick<RelevanceCandidate, 'publisher' | 'url' | 'providerRawType' | 'doi' | 'isbn' | 'sourceType'>>
+): PublicationFormat {
+  const rawType = (src.providerRawType || '').toLowerCase();
+  const titleAndSnip = `${src.title || ''} ${src.snippet || ''}`.toLowerCase();
+  const doi = (src.doi || '').toLowerCase();
+  const url = (src.url || '').toLowerCase();
+
+  if (src.sourceType === 'preprint' || /\barxiv\b/.test(url) || /\bpreprint\b/.test(rawType)) {
+    return 'preprint';
+  }
+  if (/\b(book[- ]chapter|chapter|booksection)\b/.test(rawType) || /\b(in this chapter|book chapter|فصل في كتاب)\b/.test(titleAndSnip)) {
+    return 'book_chapter';
+  }
+  if (/\bedited[- ]book\b/.test(rawType) || /\b(collected works|edited volume|edited book|this edited|كتاب محرر|مجلد محرر)\b/.test(rawType + ' ' + titleAndSnip)) {
+    return 'edited_book';
+  }
+  const hasIsbnDoi = /^10\.\d{4,5}\/97[89][-0-9x]+/i.test(doi) || /^10\.1007\/978-/.test(doi) || /^10\.4324\/978/.test(doi);
+  const hasIsbnField = Array.isArray(src.isbn) && src.isbn.length > 0;
+  const isEricDocument = /eric\.ed\.gov\/\?id=ED\d+/i.test(url);
+  if (
+    /\b(books?|monograph|reference[- ]book)\b/.test(rawType) ||
+    hasIsbnDoi ||
+    hasIsbnField ||
+    (isEricDocument && /\b(this book|edited|monograph|handbook of|springer|palgrave|routledge)\b/.test(titleAndSnip + ' ' + (src.publisher || '').toLowerCase()))
+  ) {
+    return /\b(collected|edited|editors?|chapters?)\b/.test(rawType + ' ' + titleAndSnip)
+      ? 'edited_book'
+      : 'book';
+  }
+  if (/\b(proceedings[- ]article|conference|proceeding)\b/.test(rawType)) {
+    return 'conference_paper';
+  }
+  if (/\breview\b/.test(rawType) && !/\bpeer[- ]review/.test(rawType)) {
+    return 'review_article';
+  }
+  if (/\b(report|working[- ]paper|policy|guide|official)\b/.test(rawType) || src.sourceType === 'institution') {
+    if (!/\bjournal\b/.test(rawType)) return 'report';
+  }
+  if (/\b(journal[- ]article|journal articles|article)\b/.test(rawType) || /eric\.ed\.gov\/\?id=EJ\d+/i.test(url)) {
+    return 'journal_article';
+  }
+  return 'unknown';
+}
+
+export function isBookLikeFormat(format?: PublicationFormat): boolean {
+  return format === 'book' || format === 'edited_book' || format === 'book_chapter';
+}
+
+function parseLocalizedNumber(raw: string): number | undefined {
+  const cleaned = raw.replace(/[,\s\u00A0]+/g, '');
+  if (!/^\d+$/.test(cleaned)) return undefined;
+  const n = Number(cleaned);
+  return Number.isFinite(n) && n > 0 && n <= 10_000_000 ? n : undefined;
+}
+
+/**
+ * Deterministically extracts sample sizes (initial vs final after exclusions),
+ * excluded counts, explicit case counts, and concise research design labels from
+ * the title and abstract so synthesis never confuses initial vs final counts or
+ * alters reported case counts (e.g. 18 vs 19).
+ */
+export function extractSampleAndDesignDetails(text: string): SampleAndDesignDetails {
+  const srcText = (text || '').replace(/\u00A0/g, ' ');
+  const out: SampleAndDesignDetails = {};
+
+  // Match number token allowing comma or single-space thousands separator (e.g. "1,761" or "1 761")
+  const NUM = '(\\d{1,3}(?:[, ]\\d{3})+|\\d{2,6})';
+
+  // Final/analyzed sample after exclusions
+  const finalMatch =
+    srcText.match(new RegExp(`(?:final|valid|usable|analys?ed|retained|remaining|effective)\\s+(?:sample|dataset|participants?|respondents?|students?|questionnaires?)(?:\\s+(?:of|consisted of|comprised|was|were|included))?\\s*[:=]?\\s*${NUM}`, 'i')) ||
+    srcText.match(new RegExp(`${NUM}\\s+(?:valid|usable|analys?ed|final)\\s+(?:participants?|respondents?|students?|responses?|questionnaires?|surveys?)`, 'i')) ||
+    srcText.match(new RegExp(`after\\s+(?:exclusions?|excluding\\s+\\d+[^.;,]{0,40}|removing\\s+\\d+[^.;,]{0,40}|filtering)[,;\\s]+(?:the\\s+)?(?:final\\s+)?(?:sample\\s+)?(?:of|was|included|n\\s*=)?\\s*${NUM}`, 'i')) ||
+    srcText.match(new RegExp(`(?:العينة النهائية|بعد الاستبعاد|استبياناً صالحاً|استمارة صالحة)\\s*[:=]?\\s*${NUM}`, 'i'));
+
+  // Excluded count
+  const excludedMatch =
+    srcText.match(new RegExp(`(?:exclud(?:ed|ing)|remov(?:ed|ing)|invalid|dropped)\\s+${NUM}\\s*(?:participants?|respondents?|students?|responses?|questionnaires?|cases?|records?)?`, 'i')) ||
+    srcText.match(new RegExp(`${NUM}\\s+(?:were\\s+)?(?:excluded|removed|invalid|dropped)`, 'i')) ||
+    srcText.match(new RegExp(`(?:استبعاد|استبعد)\\s+${NUM}`, 'i'));
+
+  // Initial/total recruited/included sample
+  const initialMatch =
+    srcText.match(new RegExp(`(?:initial(?:ly)?|recruited|distributed|invited|collected|including|surveyed|sample of|total of|n\\s*=)\\s*[:=]?\\s*${NUM}\\s*(?:undergraduate\\s+|university\\s+|college\\s+|medical\\s+|faculty\\s+|school\\s+)?(?:participants?|respondents?|students?|teachers?|lecturers?|questionnaires?|surveys?|adults?|people)?`, 'i')) ||
+    srcText.match(new RegExp(`${NUM}\\s+(?:undergraduate\\s+|university\\s+|college\\s+)?(?:participants?|respondents?|students?|teachers?)\\s+(?:were\\s+)?(?:recruited|surveyed|enrolled|invited|completed|participated)`, 'i')) ||
+    srcText.match(new RegExp(`(?:عينة أولية|شملت|شارك)\\s+${NUM}\\s*(?:طالباً|طالب|مشاركاً|مشارك|استبياناً)?`, 'i'));
+
+  if (finalMatch) out.finalSample = parseLocalizedNumber(finalMatch[1]);
+  if (excludedMatch) out.excludedCount = parseLocalizedNumber(excludedMatch[1]);
+  if (initialMatch) out.initialSample = parseLocalizedNumber(initialMatch[1]);
+
+  // If both initial and final exist and are equal, keep only finalSample cleanly
+  if (out.initialSample && out.finalSample && out.initialSample === out.finalSample) {
+    delete out.initialSample;
+  }
+
+  // Ensure initialSample >= finalSample when both present; if reversed, swap sensibly
+  if (out.initialSample && out.finalSample && out.initialSample < out.finalSample) {
+    const tmp = out.initialSample;
+    out.initialSample = out.finalSample;
+    out.finalSample = tmp;
+  }
+
+  // Explicit case count (e.g. "analyze 18 excellent cases", "18 case studies", "تحليل 18 حالة")
+  const caseMatch =
+    srcText.match(/\b(?:analy[sz]e[sd]?|examin(?:e[sd]?|ing)|review(?:ed|ing)?|select(?:ed)?|across|of)\s+(\d{1,3})\s+(?:excellent\s+|exemplary\s+|selected\s+|real[- ]world\s+|university\s+|higher education\s+|application\s+)?cases?\b/i) ||
+    srcText.match(/\b(\d{1,3})\s+(?:excellent\s+|exemplary\s+)?case\s+studies\b/i) ||
+    srcText.match(/(?:تحليل|دراسة|شملت)\s+(\d{1,3})\s+(?:حالة|حالات)/i);
+  if (caseMatch) {
+    const cc = Number(caseMatch[1]);
+    if (Number.isInteger(cc) && cc >= 1 && cc <= 500) {
+      out.caseCount = cc;
+    }
+  }
+
+  // Specific study design label when explicitly stated
+  if (/randomized controlled trial|randomised controlled trial|\brct\b/i.test(srcText)) {
+    out.designLabel = 'Randomized controlled trial (RCT)';
+  } else if (/quasi[- ]experimental/i.test(srcText)) {
+    out.designLabel = 'Quasi-experimental';
+  } else if (/longitudinal|four[- ]wave|multi[- ]wave/i.test(srcText)) {
+    out.designLabel = 'Longitudinal';
+  } else if (/cross[- ]sectional/i.test(srcText)) {
+    out.designLabel = 'Cross-sectional';
+  } else if (/descriptive[- ]analytical/i.test(srcText)) {
+    out.designLabel = 'Descriptive-analytical';
+  } else if (/systematic review|meta[- ]analysis|prisma/i.test(srcText)) {
+    out.designLabel = 'Systematic review / Meta-analysis';
+  } else if (/multiple[- ]case|case\s+stud|excellent cases/i.test(srcText)) {
+    out.designLabel = 'Case study / Case analysis';
+  } else if (/qualitative|semi[- ]structured interview|thematic analysis/i.test(srcText)) {
+    out.designLabel = 'Qualitative';
+  }
+
+  const partsEn: string[] = [];
+  const partsAr: string[] = [];
+  if (out.designLabel) {
+    partsEn.push(`Design: ${out.designLabel}`);
+    partsAr.push(`التصميم: ${out.designLabel}`);
+  }
+  if (out.initialSample && out.finalSample) {
+    partsEn.push(`Initial sample: ${out.initialSample.toLocaleString('en-US')}; Final analyzed sample: ${out.finalSample.toLocaleString('en-US')}${out.excludedCount ? ` (${out.excludedCount.toLocaleString('en-US')} excluded)` : ''}`);
+    partsAr.push(`العينة الأولية: ${out.initialSample.toLocaleString('en-US')}؛ العينة النهائية بعد الاستبعاد: ${out.finalSample.toLocaleString('en-US')}${out.excludedCount ? ` (استُبعد ${out.excludedCount.toLocaleString('en-US')})` : ''}`);
+  } else if (out.finalSample) {
+    partsEn.push(`Final valid sample: ${out.finalSample.toLocaleString('en-US')}`);
+    partsAr.push(`العينة النهائية الصالحة: ${out.finalSample.toLocaleString('en-US')}`);
+  } else if (out.initialSample) {
+    partsEn.push(`Reported sample: ${out.initialSample.toLocaleString('en-US')} (abstract does not specify post-exclusion final count)`);
+    partsAr.push(`العينة المذكورة بالملخص: ${out.initialSample.toLocaleString('en-US')} (لا يوضح الملخص إن كانت هناك استبعادات أو عينة نهائية مختلفة)`);
+  }
+  if (out.caseCount !== undefined) {
+    partsEn.push(`Exact case count: ${out.caseCount} (DO NOT alter)`);
+    partsAr.push(`عدد الحالات الدقيق: ${out.caseCount} (لا تغيّر الرقم)`);
+  }
+
+  if (partsEn.length > 0) {
+    out.summaryEn = partsEn.join(' | ');
+    out.summaryAr = partsAr.join(' | ');
+  }
+  return out;
+}
+
 /**
  * Classifies study methodology ONLY when explicit methodological evidence exists
  * in structured provider metadata, title, or abstract. Never guesses from generic
  * words such as "study", "analysis", "research", "impact", "دراسة", or "تحليل".
+ * Academic books, edited books, and book chapters are NEVER labeled `empirical`.
  */
 export function classifyStudyType(
-  src: Pick<RelevanceCandidate, 'title' | 'snippet' | 'providerRawType'>
+  src: Pick<RelevanceCandidate, 'title' | 'snippet'> &
+    Partial<Pick<RelevanceCandidate, 'providerRawType' | 'doi' | 'isbn' | 'url' | 'sourceType' | 'publisher'>>
 ): { studyType: StudyType; reason: string } {
   const rawType = (src.providerRawType || '').toLowerCase();
   const text = `${src.title || ''} ${src.snippet || ''}`.toLowerCase();
+  const format = classifyPublicationFormat(src);
+
+  // Academic books, edited volumes, and book chapters must NEVER be treated as empirical field studies
+  if (isBookLikeFormat(format)) {
+    const isConceptual =
+      /\b(vision|framework|strategies|challenges and opportunities|post[- ]digital|theoretical|conceptual|perspective|handbook|collected works|edited|كتاب|فصل|رؤية|إطار)\b/i.test(
+        text + ' ' + rawType
+      );
+    return {
+      studyType: isConceptual ? 'theoretical_framework' : 'unknown',
+      reason: `Publication format is ${format}; academic books/chapters are not classified as direct empirical studies.`,
+    };
+  }
 
   // 1. Literature reviews / meta-analyses / bibliometric reviews (check structured type first)
   const reviewRegex =
@@ -900,23 +1125,23 @@ export function classifyStudyType(
 
   // 2. Empirical / experimental / quasi-experimental / quantitative evaluations
   const empiricalRegex =
-    /\b(randomized controlled trial|randomised controlled trial|rct|quasi[- ]experimental|pre[- ]?test[- ]?post[- ]?test|pretest[- ]posttest|control group|experimental group|treatment group|field experiment|controlled experiment|natural experiment|difference[- ]in[- ]differences|regression analysis|structural equation modeling|longitudinal cohort|empirical evaluation|empirical investigation|empirical evidence|empirical study|mixed[- ]methods|p\s*[<≤=]\s*0\.\d+|cohen'?s d|effect size|odds ratio|\bn\s*=\s*\d{2,}\b|sample of\s+\d{2,}|participants completed)\b|(?:تجربة عشوائية|شبه تجريبية|شبه تجريبي|منهج تجريبي|دراسة تجريبية|مجموعة ضابطة|مجموعة تجريبية|اختبار قبلي|اختبار بعدي|قياس قبلي|قياس بعدي|دراسة ميدانية|تحليل انحدار|معادلة بنائية|حجم الأثر|دلالة إحصائية|حجم العينة)/i;
+    /\b(randomized controlled trial|randomised controlled trial|rct|quasi[- ]experimental|pre[- ]?test[- ]?post[- ]?test|pretest[- ]posttest|control group|experimental group|treatment group|field experiment|controlled experiment|natural experiment|difference[- ]in[- ]differences|regression analysis|linear regression|logistic regression|structural equation modeling|longitudinal cohort|four[- ]wave|multi[- ]wave|empirical evaluation|empirical investigation|empirical evidence|empirical study|mixed[- ]methods|p\s*[<≤=]\s*0\.\d+|cohen'?s d|effect size|odds ratio|\bn\s*=\s*\d{2,}\b|sample of\s+\d{2,}|participants completed)\b|(?:تجربة عشوائية|شبه تجريبية|شبه تجريبي|منهج تجريبي|دراسة تجريبية|مجموعة ضابطة|مجموعة تجريبية|اختبار قبلي|اختبار بعدي|قياس قبلي|قياس بعدي|دراسة ميدانية|تحليل انحدار|انحدار خطي|انحدار لوجستي|معادلة بنائية|حجم الأثر|دلالة إحصائية|حجم العينة)/i;
   if (empiricalRegex.test(text)) {
-    return { studyType: 'empirical', reason: 'Explicit experimental, quasi-experimental, or quantitative methodology found.' };
+    return { studyType: 'empirical', reason: 'Explicit experimental, quasi-experimental, or quantitative statistical methodology found.' };
   }
 
-  // 3. Descriptive / qualitative / interview / survey-perception studies
+  // 3. Descriptive / qualitative / interview / case-study / survey-perception studies
   const qualitativeDescriptiveRegex =
-    /\b(qualitative study|qualitative research|qualitative analysis|case study|multiple[- ]case study|semi[- ]structured interview|in[- ]depth interview|focus group|focus groups|thematic analysis|grounded theory|phenomenological|ethnograph|content analysis|descriptive study|descriptive research|descriptive survey|cross[- ]sectional survey|questionnaire survey|likert scale|faculty perspectives|student perceptions|teachers' perceptions|exploratory study)\b|(?:دراسة وصفية|منهج وصفي|دراسة نوعية|بحث نوعي|منهج نوعي|دراسة حالة|مقابلات شبه منظمة|مقابلة معمقة|مجموعات بؤرية|تحليل موضوعي|تحليل المحتوى|نظرية مجذرة|إثنوغراف|استبيان|تصورات الطلاب|تصورات الطلبة|آراء أعضاء هيئة التدريس|آراء المعلمين|اتجاهات الطلاب|دراسة استطلاعية|دراسة استكشافية)/i;
+    /\b(qualitative study|qualitative research|qualitative analysis|descriptive[- ]analytical|case study|multiple[- ]case study|excellent cases|semi[- ]structured interview|in[- ]depth interview|focus group|focus groups|thematic analysis|grounded theory|phenomenological|ethnograph|content analysis|descriptive study|descriptive research|descriptive survey|cross[- ]sectional study|cross[- ]sectional survey|questionnaire survey|questionnaire was used|likert scale|faculty perspectives|student perceptions|teachers' perceptions|exploratory study)\b|(?:دراسة وصفية|منهج وصفي|وصفي تحليلي|دراسة نوعية|بحث نوعي|منهج نوعي|دراسة حالة|تحليل حالات|مقابلات شبه منظمة|مقابلة معمقة|مجموعات بؤرية|تحليل موضوعي|تحليل المحتوى|نظرية مجذرة|إثنوغراف|استبيان|تصورات الطلاب|تصورات الطلبة|آراء أعضاء هيئة التدريس|آراء المعلمين|اتجاهات الطلاب|دراسة استطلاعية|دراسة استكشافية|دراسة مقطعية)/i;
   if (qualitativeDescriptiveRegex.test(text)) {
-    return { studyType: 'descriptive_qualitative', reason: 'Explicit qualitative, case-study, interview, or descriptive survey methodology found.' };
+    return { studyType: 'descriptive_qualitative', reason: 'Explicit descriptive, qualitative, case-study, cross-sectional survey, or interview methodology found.' };
   }
 
   // 4. Theoretical / conceptual frameworks & technical design proposals
   const theoreticalRegex =
-    /\b(conceptual framework|theoretical framework|proposed framework|proposed architecture|proposed model|reference architecture|position paper|perspective paper|opinion paper|commentary|editorial|thought piece|design proposal|system proposal|architectural proposal|theoretical analysis|theoretical model|conceptual model|conceptual paper)\b|(?:إطار نظري|إطار مفاهيمي|نموذج مفاهيمي|نموذج مقترح|مقترح تقني|بنية مقترحة|ورقة موقف|رؤية نظرية|تحليل نظري|افتتاحية|مقترح تصميمي)/i;
+    /\b(conceptual framework|theoretical framework|proposed framework|proposed architecture|proposed model|reference architecture|proposed vision|develop a vision|position paper|perspective paper|opinion paper|commentary|editorial|thought piece|design proposal|system proposal|architectural proposal|theoretical analysis|theoretical model|conceptual model|conceptual paper)\b|(?:إطار نظري|إطار مفاهيمي|نموذج مفاهيمي|نموذج مقترح|رؤية مقترحة|مقترح تقني|بنية مقترحة|ورقة موقف|رؤية نظرية|تحليل نظري|افتتاحية|مقترح تصميمي)/i;
   if (theoreticalRegex.test(text)) {
-    return { studyType: 'theoretical_framework', reason: 'Explicit theoretical/conceptual framework or technical proposal found.' };
+    return { studyType: 'theoretical_framework', reason: 'Explicit theoretical/conceptual framework, vision, or technical proposal found.' };
   }
 
   // Never guess from generic words like "study", "paper", "analysis", "impact"
@@ -1271,6 +1496,12 @@ export function analyzeQueryConstraints(rawQuery: string, scope = 'all'): QueryP
     geographies.length > 0 ||
     technicalMethodConstraints.length > 0;
 
+  const aiScopeRequired: 'generative_ai' | 'general_ai' | 'none' = queryRequestsGenerativeAi(rawQuery)
+    ? 'generative_ai'
+    : coreTopic.includes('AI')
+    ? 'general_ai'
+    : 'none';
+
   return {
     coreTopic,
     disciplines,
@@ -1278,6 +1509,7 @@ export function analyzeQueryConstraints(rawQuery: string, scope = 'all'): QueryP
     geographies,
     technicalMethodConstraints,
     hasStrictConstraints,
+    aiScopeRequired,
   };
 }
 
@@ -1472,6 +1704,9 @@ export function scoreSemanticRelevance(
 
   const sourceEducationLevel = detectSourceEducationLevel(src);
   const { studyType, reason: studyTypeReason } = classifyStudyType(src);
+  const aiScope = classifyAiScope(src);
+  const publicationFormat = classifyPublicationFormat(src);
+  const sampleDetails = extractSampleAndDesignDetails(`${src.title || ''} ${src.snippet || ''}`);
   const queryProfile = analyzeQueryConstraints(rawQuery, scope);
   const constraintEval = evaluateCandidateConstraints(src, queryProfile, studyType);
 
@@ -1837,6 +2072,20 @@ export function scoreSemanticRelevance(
       tier = 'contextual';
       reason =
         'Higher-education study retained as contextual background only — NOT direct evidence for K-12 schools.';
+    } else if (isBookLikeFormat(publicationFormat)) {
+      // Academic books, edited volumes, and book chapters are NOT direct empirical field evidence
+      tier =
+        constraintEval.allRequiredConstraintsMatched && (inRequestedRange || effectiveDateRange.isHistorical)
+          ? 'supporting'
+          : 'contextual';
+      reason = `Publication format is ${publicationFormat} — retained as secondary academic reference, NOT direct empirical field evidence.`;
+    } else if (queryProfile.aiScopeRequired === 'generative_ai' && aiScope === 'general_ai') {
+      // Do not treat general AI studies as direct evidence for specifically Generative AI queries
+      tier =
+        constraintEval.allRequiredConstraintsMatched && (inRequestedRange || effectiveDateRange.isHistorical)
+          ? 'supporting'
+          : 'contextual';
+      reason = 'Addresses general AI rather than Generative AI/LLMs specifically — retained as supporting/contextual background.';
     } else if (queryProfile.hasStrictConstraints && !constraintEval.allRequiredConstraintsMatched) {
       // CRITICAL: Never promote general AI-in-education / university studies to `direct`
       // when required discipline, geography, or technical/methodological constraints are missing.
@@ -1915,6 +2164,9 @@ export function scoreSemanticRelevance(
       studyTypeReason,
       queryProfile,
       constraintEval,
+      aiScope,
+      publicationFormat,
+      sampleDetails,
     };
   }
 
@@ -2058,6 +2310,10 @@ export interface ClaimAlignmentSource {
   recency?: ResearchRecency;
   year: string;
   studyType?: StudyType;
+  publicationFormat?: PublicationFormat;
+  title?: string;
+  relevance?: string;
+  snippet?: string;
 }
 
 const OVERGENERALIZATION_REGEX =
@@ -2160,6 +2416,17 @@ export function enforceFindingEvidenceAlignment(
       .replace(hasVerifiedPrefixAr, prefix);
   }
 
+  const onlyBookLike = academicCited.every((c) => isBookLikeFormat(c.src.publicationFormat));
+
+  if (isClaimingVerified && onlyBookLike) {
+    const prefix = replyInArabic
+      ? `كتاب أكاديمي / فصل مرجعي [${citeNums.join(', ')}]: `
+      : `Academic book/chapter [${citeNums.join(', ')}]: `;
+    return finding
+      .replace(hasVerifiedPrefixEn, prefix)
+      .replace(hasVerifiedPrefixAr, prefix);
+  }
+
   if (isClaimingVerified && onlyTheoretical) {
     const prefix = replyInArabic
       ? `إطار نظري / مقترح [${citeNums.join(', ')}]: `
@@ -2206,3 +2473,130 @@ export function buildDiagnosticsSummary(params: {
     uniqueAccountedMatches: params.foundTotal === params.acceptedTotal + uniqueRejectedTotal,
   };
 }
+
+export interface ComparisonRowInput {
+  dimension: string;
+  primaryOption: string;
+  alternativeOption: string;
+  note: string;
+}
+
+const COMPARATIVE_CUE_REGEX =
+  /\b(compar(?:ed|ing|ison|ative)|versus|vs\.?|control group|experimental group|traditional (?:instruction|classroom|teaching|method|resources)|outperform(?:ed|s)?|head[- ]to[- ]head|randomized controlled trial)\b|(?:مقارنة بـ|مقارنة مع|بالمقارنة|التعليم التقليدي|الموارد التقليدية|مجموعة ضابطة|مقابل)/i;
+
+const PREFERENTIAL_JUDGMENT_AR_REGEX =
+  /(?:الأنسب|الأفضل|الأكثر فعالية|الأقوى|الخيار الأمثل|أفضل خيار|يتفوق بشكل قاطع|أكثر تفوقاً)/g;
+
+const PREFERENTIAL_JUDGMENT_EN_REGEX =
+  /\b(best option|most effective|clearly superior|superior option|optimal choice|clearly outperforms|strongly recommended|best[- ]fit)\b/gi;
+
+/**
+ * Checks whether the retrieved sources actually contain enough direct comparative
+ * evidence (at least 2 direct journal/review studies with explicit comparison cues)
+ * to justify preferential judgments ("best", "most suitable", "الأنسب", "الأفضل").
+ */
+export function hasDirectComparativeEvidence(sources: ClaimAlignmentSource[]): boolean {
+  let comparativeCount = 0;
+  for (const s of sources) {
+    if (s.sourceType !== 'peer_reviewed' && s.sourceType !== 'institution') continue;
+    if (s.evidenceTier !== 'direct') continue;
+    if (isBookLikeFormat(s.publicationFormat)) continue;
+    if (s.studyType === 'theoretical_framework') continue;
+    const text = `${s.title || ''} ${s.snippet || ''} ${s.relevance || ''}`;
+    if (COMPARATIVE_CUE_REGEX.test(text)) {
+      comparativeCount += 1;
+    }
+  }
+  return comparativeCount >= 2;
+}
+
+export function enforceComparisonEvidenceGuard(
+  rows: ComparisonRowInput[],
+  sources: ClaimAlignmentSource[],
+  replyInArabic: boolean
+): { rows: ComparisonRowInput[]; warning?: string; sufficient: boolean } {
+  const sufficient = hasDirectComparativeEvidence(sources);
+  if (sufficient || rows.length === 0) {
+    return { rows, sufficient };
+  }
+
+  let softenedAny = false;
+  const guarded = rows.map((row) => {
+    const cleanField = (val: string) => {
+      if (PREFERENTIAL_JUDGMENT_AR_REGEX.test(val) || PREFERENTIAL_JUDGMENT_EN_REGEX.test(val)) {
+        softenedAny = true;
+      }
+      PREFERENTIAL_JUDGMENT_AR_REGEX.lastIndex = 0;
+      PREFERENTIAL_JUDGMENT_EN_REGEX.lastIndex = 0;
+      return val
+        .replace(PREFERENTIAL_JUDGMENT_AR_REGEX, 'مرشح سياقي (غير محسوم بمقارنة مباشرة)')
+        .replace(PREFERENTIAL_JUDGMENT_EN_REGEX, 'context-dependent option (lacks direct comparative evidence)');
+    };
+    const nextPrimary = cleanField(row.primaryOption);
+    const nextNote = cleanField(row.note);
+    const disclaimer = replyInArabic
+      ? 'لا تتوفر أدلة مقارنة مباشرة كافية لحسم الأفضلية.'
+      : 'Insufficient direct comparative evidence to declare a definitive winner.';
+    const finalNote = nextNote
+      ? nextNote.includes('غير محسوم') || nextNote.includes('أدلة مقارنة مباشرة') || nextNote.includes('Insufficient direct comparative')
+        ? nextNote
+        : `${nextNote} (${disclaimer})`
+      : disclaimer;
+    return {
+      ...row,
+      primaryOption: nextPrimary,
+      note: finalNote,
+    };
+  });
+
+  const warning = replyInArabic
+    ? softenedAny
+      ? 'تحذير المقارنة: لا تتوفر دراسات مقارنة مباشرة كافية، لذا عُدّلت الأحكام التفضيلية (مثل «الأنسب/الأفضل») إلى صياغة محايدة مرتبطة بالسياق.'
+      : 'تحذير المقارنة: المصادر المتاحة لا تتضمن أدلة مقارنة مباشرة كافية لحسم الأفضلية بين الخيارات.'
+    : softenedAny
+    ? 'Comparison warning: Direct comparative evidence is insufficient; preferential wording (e.g. "best"/"optimal") was neutralized to context-dependent framing.'
+    : 'Comparison warning: Available sources lack sufficient direct head-to-head comparative evidence.';
+
+  return { rows: guarded, warning, sufficient: false };
+}
+
+/**
+ * Checks whether direct/supporting authoritative sources span the requested date range.
+ * Emits a transparent warning if e.g. 2022–2026 was requested but sources only cover 2025–2026.
+ */
+export function computeTemporalCoverageNotice(
+  sources: Array<Pick<ClaimAlignmentSource, 'sourceType' | 'evidenceTier' | 'year'>>,
+  dateRange: DateRangeSpec,
+  replyInArabic: boolean
+): string | undefined {
+  if (!dateRange.startYear || !dateRange.endYear) return undefined;
+  const span = dateRange.endYear - dateRange.startYear;
+  if (span < 2) return undefined;
+
+  const years = sources
+    .filter(
+      (s) =>
+        (s.sourceType === 'peer_reviewed' || s.sourceType === 'institution') &&
+        (s.evidenceTier === 'direct' || s.evidenceTier === 'supporting') &&
+        /^\d{4}$/.test(s.year)
+    )
+    .map((s) => Number(s.year))
+    .filter((y) => y >= dateRange.startYear! && y <= dateRange.endYear!);
+
+  if (years.length === 0) return undefined;
+  const minY = Math.min(...years);
+  const maxY = Math.max(...years);
+
+  const missingStartGap = minY - dateRange.startYear;
+  const missingEndGap = dateRange.endYear - maxY;
+
+  if (missingStartGap >= 2 || missingEndGap >= 2) {
+    const coveredLabel = minY === maxY ? `${minY}` : `${minY}–${maxY}`;
+    const reqLabel = `${dateRange.startYear}–${dateRange.endYear}`;
+    return replyInArabic
+      ? `تغطية الفترة الزمنية جزئية: المصادر المباشرة/الداعمة المتاحة تغطي (${coveredLabel}) فقط ولا تغطي كامل النطاق المطلوب (${reqLabel}).`
+      : `Partial temporal coverage: Direct/supporting sources span (${coveredLabel}) only and do not cover the full requested range (${reqLabel}).`;
+  }
+  return undefined;
+}
+

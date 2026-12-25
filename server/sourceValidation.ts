@@ -7,6 +7,116 @@ export type ResearchSourceType =
 
 export type ResearchRecency = 'recent' | 'archive' | 'foundational';
 
+export const DISALLOWED_RECOVERY_TYPES = new Set([
+  'erratum',
+  'retraction',
+  'correction',
+  'peer-review',
+  'component',
+]);
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#(\d+);/g, (full, dec) => {
+      const code = Number(dec);
+      if (!Number.isInteger(code) || code < 32 || code > 0x10ffff) return full;
+      try {
+        return String.fromCodePoint(code);
+      } catch {
+        return full;
+      }
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (full, hex) => {
+      const code = parseInt(hex, 16);
+      if (!Number.isInteger(code) || code < 32 || code > 0x10ffff) return full;
+      try {
+        return String.fromCodePoint(code);
+      } catch {
+        return full;
+      }
+    })
+    .replace(/&amp;/g, '&');
+}
+
+// Strips real HTML/XML tags and comments while preserving mathematical/statistical
+// inequalities such as "p < 0.05", "Group A < 50%", and "Group B > 80%".
+const REAL_HTML_TAG_REGEX =
+  /<!--[\s\S]*?-->|<\/[a-zA-Z][a-zA-Z0-9:_-]*\s*>|<[a-zA-Z][a-zA-Z0-9:_-]*(?:\s+[a-zA-Z_:][\w:.-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))*\s*\/?>/g;
+
+export function stripHtmlTags(input: string): string {
+  let text = String(input || '');
+  // Decode up to 2 passes to handle double-encoded Crossref entities (e.g. &amp;lt;b&amp;gt;)
+  for (let i = 0; i < 2; i += 1) {
+    const next = decodeHtmlEntities(text);
+    if (next === text) break;
+    text = next;
+  }
+  return text
+    .replace(REAL_HTML_TAG_REGEX, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export const DISALLOWED_RECOVERY_TYPES = new Set([
+  'erratum',
+  'retraction',
+  'correction',
+  'peer-review',
+  'component',
+]);
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#(\d+);/g, (full, dec) => {
+      const code = Number(dec);
+      if (!Number.isInteger(code) || code < 32 || code > 0x10ffff) return full;
+      try {
+        return String.fromCodePoint(code);
+      } catch {
+        return full;
+      }
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (full, hex) => {
+      const code = parseInt(hex, 16);
+      if (!Number.isInteger(code) || code < 32 || code > 0x10ffff) return full;
+      try {
+        return String.fromCodePoint(code);
+      } catch {
+        return full;
+      }
+    })
+    .replace(/&amp;/g, '&');
+}
+
+// Strips real HTML/XML tags and comments while preserving mathematical/statistical
+// inequalities such as "p < 0.05", "Group A < 50%", and "Group B > 80%".
+const REAL_HTML_TAG_REGEX =
+  /<!--[\s\S]*?-->|<\/[a-zA-Z][a-zA-Z0-9:_-]*\s*>|<[a-zA-Z][a-zA-Z0-9:_-]*(?:\s+[a-zA-Z_:][\w:.-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))*\s*\/?>/g;
+
+export function stripHtmlTags(input: string): string {
+  let text = String(input || '');
+  // Decode up to 2 passes to handle double-encoded Crossref entities (e.g. &amp;lt;b&amp;gt;)
+  for (let i = 0; i < 2; i += 1) {
+    const next = decodeHtmlEntities(text);
+    if (next === text) break;
+    text = next;
+  }
+  return text
+    .replace(REAL_HTML_TAG_REGEX, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export type UncertainMetadataField = 'title' | 'authors' | 'publisher' | 'year' | 'doi';
 
 export type DoiVerificationStatus =
@@ -39,6 +149,8 @@ export interface ValidatableSource {
   isGenericPublisher?: boolean;
   providerRawType?: string;
   educationLevels?: string[];
+  isbn?: string[];
+  doiRecovered?: boolean;
 }
 
 export interface CrossrefWorkMetadata {
@@ -46,6 +158,10 @@ export interface CrossrefWorkMetadata {
   authors?: string[];
   year?: string;
   containerTitle?: string;
+  type?: string;
+  abstract?: string;
+  doi?: string;
+  url?: string;
 }
 
 export interface DeduplicationStats {
@@ -339,34 +455,102 @@ export function computeTitleSimilarity(titleA: string, titleB: string): number {
   return jaccard;
 }
 
-function normalizeAuthorSet(authors?: string[]): Set<string> {
-  const result = new Set<string>();
-  if (!Array.isArray(authors)) return result;
-  for (const raw of authors) {
-    const cleaned = normalizeArabicText(String(raw || '').toLowerCase())
-      .replace(/\bet\s+al\.?\b/g, '')
+interface ParsedAuthor {
+  surname: string;
+  firstToken: string; // normalized full given name or single initial ('' if absent)
+}
+
+function parseAuthorName(raw: string): ParsedAuthor | null {
+  const original = String(raw || '').trim();
+  if (!original) return null;
+  const cleanedComma = original.replace(/\bet\s+al\.?\b/gi, '').trim();
+  let surnamePart = '';
+  let givenPart = '';
+
+  if (cleanedComma.includes(',')) {
+    const [last, ...rest] = cleanedComma.split(',');
+    surnamePart = last || '';
+    givenPart = rest.join(' ');
+  } else {
+    const normalized = normalizeArabicText(cleanedComma.toLowerCase())
       .replace(/[^a-z\u0600-\u06FF\s]+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    if (!cleaned) continue;
-    const parts = cleaned.split(' ').filter((p) => p.length >= 2);
-    if (parts.length === 0) continue;
-    // Use surname/final token so "J. Smith" and "John Smith" match as the same author
-    result.add(parts[parts.length - 1]);
+    const parts = normalized.split(' ').filter((p) => p.length >= 1);
+    if (parts.length === 0) return null;
+    if (parts.length === 1) {
+      return parts[0].length >= 2 ? { surname: parts[0], firstToken: '' } : null;
+    }
+    surnamePart = parts[parts.length - 1];
+    givenPart = parts.slice(0, -1).join(' ');
   }
-  return result;
+
+  const normSurnameTokens = normalizeArabicText(surnamePart.toLowerCase())
+    .replace(/[^a-z\u0600-\u06FF\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter((p) => p.length >= 2);
+  if (normSurnameTokens.length === 0) return null;
+  const surname = normSurnameTokens[normSurnameTokens.length - 1];
+
+  const normGivenTokens = normalizeArabicText(givenPart.toLowerCase())
+    .replace(/[^a-z\u0600-\u06FF\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter((p) => p.length >= 1);
+  const firstToken = normGivenTokens[0] || '';
+
+  return { surname, firstToken };
 }
 
-function authorsConflict(a?: string[], b?: string[]): boolean {
-  const setA = normalizeAuthorSet(a);
-  const setB = normalizeAuthorSet(b);
-  if (setA.size === 0 || setB.size === 0) return false;
-  let overlap = 0;
-  for (const tok of setA) {
-    if (setB.has(tok)) overlap += 1;
+function parseAuthorsList(authors?: string[]): ParsedAuthor[] {
+  if (!Array.isArray(authors)) return [];
+  const parsed: ParsedAuthor[] = [];
+  for (const raw of authors) {
+    const p = parseAuthorName(raw);
+    if (p) parsed.push(p);
   }
-  const minSize = Math.min(setA.size, setB.size);
-  return overlap / minSize < 0.5;
+  return parsed;
+}
+
+function authorMatches(a: ParsedAuthor, b: ParsedAuthor): boolean {
+  if (a.surname !== b.surname) return false;
+  if (!a.firstToken || !b.firstToken) return true;
+  if (a.firstToken.length === 1 || b.firstToken.length === 1) {
+    return a.firstToken[0] === b.firstToken[0];
+  }
+  if (a.firstToken === b.firstToken) return true;
+  const shorter = a.firstToken.length <= b.firstToken.length ? a.firstToken : b.firstToken;
+  const longer = a.firstToken.length <= b.firstToken.length ? b.firstToken : a.firstToken;
+  return shorter.length >= 3 && longer.startsWith(shorter);
+}
+
+function authorsConflict(a?: string[], b?: string[], strictFirstAuthor = false): boolean {
+  const listA = parseAuthorsList(a);
+  const listB = parseAuthorsList(b);
+  if (listA.length === 0 || listB.length === 0) return false;
+
+  const usedB = new Set<number>();
+  let overlap = 0;
+  for (const itemA of listA) {
+    const matchIdx = listB.findIndex((itemB, idx) => !usedB.has(idx) && authorMatches(itemA, itemB));
+    if (matchIdx !== -1) {
+      usedB.add(matchIdx);
+      overlap += 1;
+    }
+  }
+  const minSize = Math.min(listA.length, listB.length);
+  const maxSize = Math.max(listA.length, listB.length);
+  if (overlap / minSize < 0.5) return true;
+
+  // In strict recovery mode, if list lengths differ sharply (e.g. 1 vs 5 authors),
+  // require the first author to match so one accidental shared surname cannot pass.
+  if (strictFirstAuthor && minSize < maxSize * 0.5 && !authorMatches(listA[0], listB[0])) {
+    return true;
+  }
+  return false;
 }
 
 function publishersConflict(a: string, b: string): boolean {
@@ -378,10 +562,56 @@ function publishersConflict(a: string, b: string): boolean {
   return computeTitleSimilarity(normA, normB) < 0.5;
 }
 
+const SECONDARY_PUBLICATION_CUE_REGEX =
+  /\b(book review|erratum|corrigendum|retraction|retracted|correction|commentary on|reply to|response to)\b/i;
+
+function computeTokenJaccard(titleA: string, titleB: string): {
+  jaccard: number;
+  containment: number;
+  overlap: number;
+  sizeMin: number;
+  sizeMax: number;
+  exact: boolean;
+} {
+  const normA = normalizeTitleSafe(titleA);
+  const normB = normalizeTitleSafe(titleB);
+  if (!normA || !normB) {
+    return { jaccard: 0, containment: 0, overlap: 0, sizeMin: 0, sizeMax: 0, exact: false };
+  }
+  if (normA === normB) {
+    return { jaccard: 1, containment: 1, overlap: 1, sizeMin: 1, sizeMax: 1, exact: true };
+  }
+  const tokensA = new Set(
+    normA.split(' ').filter((t) => t.length >= 2 && !TITLE_STOPWORDS.has(t))
+  );
+  const tokensB = new Set(
+    normB.split(' ').filter((t) => t.length >= 2 && !TITLE_STOPWORDS.has(t))
+  );
+  if (tokensA.size === 0 || tokensB.size === 0) {
+    return { jaccard: 0, containment: 0, overlap: 0, sizeMin: 0, sizeMax: 0, exact: false };
+  }
+  let overlap = 0;
+  for (const tok of tokensA) {
+    if (tokensB.has(tok)) overlap += 1;
+  }
+  const union = tokensA.size + tokensB.size - overlap;
+  const sizeMin = Math.min(tokensA.size, tokensB.size);
+  const sizeMax = Math.max(tokensA.size, tokensB.size);
+  return {
+    jaccard: union > 0 ? overlap / union : 0,
+    containment: sizeMin > 0 ? overlap / sizeMin : 0,
+    overlap,
+    sizeMin,
+    sizeMax,
+    exact: false,
+  };
+}
+
 /**
  * Verifies whether DOI registry metadata (e.g. from Crossref) actually matches
  * the retrieved source's title, authors, and publication year (tolerance ±1 year
- * for online-first vs issue year).
+ * for online-first vs issue year). When authors are missing on either side,
+ * checks publisher/containerTitle if available.
  */
 export function verifyDoiMetadataMatch(
   candidate: Pick<ValidatableSource, 'title' | 'authors' | 'year' | 'publisher'>,
@@ -396,9 +626,20 @@ export function verifyDoiMetadataMatch(
     }
   }
 
-  if (registry.authors && registry.authors.length > 0 && candidate.authors && candidate.authors.length > 0) {
-    if (authorsConflict(candidate.authors, registry.authors)) {
+  const candidateAuthors = parseAuthorsList(candidate.authors);
+  const registryAuthors = parseAuthorsList(registry.authors);
+  if (candidateAuthors.length > 0 && registryAuthors.length > 0) {
+    if (authorsConflict(candidate.authors, registry.authors, false)) {
       mismatchFields.push('authors');
+    }
+  } else if (
+    candidate.publisher &&
+    !isGenericPublisherName(candidate.publisher) &&
+    registry.containerTitle &&
+    !isGenericPublisherName(registry.containerTitle)
+  ) {
+    if (publishersConflict(candidate.publisher, registry.containerTitle)) {
+      mismatchFields.push('publisher');
     }
   }
 
@@ -419,6 +660,64 @@ export function verifyDoiMetadataMatch(
     status: mismatchFields.length === 0 ? 'verified_match' : 'metadata_mismatch',
     mismatchFields,
   };
+}
+
+/**
+ * Stricter gate specifically for recovering a MISSING DOI via Crossref bibliographic search.
+ * Prevents attaching DOIs from errata/retractions/corrections/peer-reviews/components,
+ * book-review or short-title containment false positives, and uncorroborated authorless matches.
+ */
+export function isStrictDoiRecoveryMatch(
+  candidate: Pick<ValidatableSource, 'title' | 'authors' | 'year' | 'publisher'>,
+  registry: CrossrefWorkMetadata
+): boolean {
+  if (!registry.doi || !registry.title || !candidate.title) return false;
+  if (registry.type && DISALLOWED_RECOVERY_TYPES.has(registry.type.toLowerCase())) {
+    return false;
+  }
+
+  // Reject asymmetric book-review / erratum / correction / retraction titles
+  if (
+    SECONDARY_PUBLICATION_CUE_REGEX.test(candidate.title) !==
+    SECONDARY_PUBLICATION_CUE_REGEX.test(registry.title)
+  ) {
+    return false;
+  }
+
+  // Strict title similarity: high Jaccard (>= 0.85), or near-complete containment ONLY
+  // for substantial titles (>= 6 overlapping tokens and >= 80% coverage of the longer title).
+  const stats = computeTokenJaccard(candidate.title, registry.title);
+  const titleStrongEnough =
+    stats.exact ||
+    stats.jaccard >= 0.85 ||
+    (stats.containment >= 0.92 &&
+      stats.overlap >= 6 &&
+      stats.sizeMin / Math.max(1, stats.sizeMax) >= 0.8);
+  if (!titleStrongEnough) return false;
+
+  // Run standard metadata mismatch check (title, authors/publisher fallback, year ±1)
+  const check = verifyDoiMetadataMatch(candidate, registry);
+  if (check.status !== 'verified_match') return false;
+
+  const candidateAuthors = parseAuthorsList(candidate.authors);
+  const registryAuthors = parseAuthorsList(registry.authors);
+  if (candidateAuthors.length > 0 && registryAuthors.length > 0) {
+    if (authorsConflict(candidate.authors, registry.authors, true)) {
+      return false;
+    }
+    return true;
+  }
+
+  // Authors missing on at least one side: require non-generic, matching journal/publisher corroboration.
+  if (
+    !candidate.publisher ||
+    isGenericPublisherName(candidate.publisher) ||
+    !registry.containerTitle ||
+    isGenericPublisherName(registry.containerTitle)
+  ) {
+    return false;
+  }
+  return !publishersConflict(candidate.publisher, registry.containerTitle);
 }
 
 function addUncertain(target: ValidatableSource, field: UncertainMetadataField): void {
@@ -531,6 +830,10 @@ export function reconcileDuplicateMetadata<T extends ValidatableSource>(
     base.educationLevels = Array.from(
       new Set([...(base.educationLevels || []), ...secondary.educationLevels])
     );
+  }
+
+  if (secondary.isbn && secondary.isbn.length > 0) {
+    base.isbn = Array.from(new Set([...(base.isbn || []), ...secondary.isbn]));
   }
 
   if (!base.providerRawType && secondary.providerRawType) {

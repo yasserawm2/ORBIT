@@ -3,12 +3,18 @@ import test from 'node:test';
 import {
   analyzeQueryConstraints,
   buildDiagnosticsSummary,
+  classifyAiScope,
   classifyEvidenceAlignedRecency,
+  classifyPublicationFormat,
   classifyStudyType,
+  computeTemporalCoverageNotice,
   detectResearchDomain,
   detectTargetEducationLevel,
+  enforceComparisonEvidenceGuard,
   enforceFindingEvidenceAlignment,
+  extractSampleAndDesignDetails,
   parseRequestedDateRange,
+  queryRequestsGenerativeAi,
   scoreSemanticRelevance,
   type RelevanceCandidate,
 } from '../server/sourceRelevance.ts';
@@ -572,3 +578,192 @@ test('multi-constraint query with no direct studies (quantum AI + philosophy + A
   ).length;
   assert.equal(exactConstrainedDirectCount, 0);
 });
+
+test('extractSampleAndDesignDetails separates initial vs final sample and preserves exact case count (18 vs 19)', () => {
+  const withExclusion = extractSampleAndDesignDetails(
+    'This cross-sectional study initially recruited 1,761 undergraduate students. After excluding 74 invalid responses, the final sample of 1,687 students was analyzed.'
+  );
+  assert.equal(withExclusion.initialSample, 1761);
+  assert.equal(withExclusion.finalSample, 1687);
+  assert.equal(withExclusion.excludedCount, 74);
+  assert.equal(withExclusion.designLabel, 'Cross-sectional');
+  assert.ok(withExclusion.summaryAr?.includes('1,761'));
+  assert.ok(withExclusion.summaryAr?.includes('1,687'));
+
+  const spaceThousandsOnly = extractSampleAndDesignDetails(
+    'This was a cross-sectional study including 1 761 undergraduate students enrolled in education and psychology.'
+  );
+  assert.equal(spaceThousandsOnly.initialSample, 1761);
+  assert.equal(spaceThousandsOnly.finalSample, undefined);
+  assert.ok(spaceThousandsOnly.summaryAr?.includes('لا يوضح الملخص'));
+
+  const caseStudy = extractSampleAndDesignDetails(
+    'This study applied the UNESCO framework to analyze 18 excellent cases of AI in higher education.'
+  );
+  assert.equal(caseStudy.caseCount, 18);
+  assert.equal(caseStudy.designLabel, 'Case study / Case analysis');
+  assert.ok(caseStudy.summaryEn?.includes('18'));
+
+  // Refined methodology classification for descriptive-analytical & case analysis
+  assert.equal(
+    classifyStudyType({
+      title: 'A Vision for AI in Higher Education',
+      snippet: 'Data were collected using a descriptive-analytical approach. A questionnaire was used.',
+    }).studyType,
+    'descriptive_qualitative'
+  );
+  assert.equal(
+    classifyStudyType({
+      title: 'Research on Excellent Cases of AI + Higher Education',
+      snippet: 'Analyzes 18 excellent cases announced by the Ministry of Education.',
+    }).studyType,
+    'descriptive_qualitative'
+  );
+});
+
+test('distinguishes general AI from Generative AI and prevents general AI from being direct evidence for GenAI queries', () => {
+  const genAiQuery = 'Impact of Generative AI (ChatGPT) on university students writing skills 2022-2026';
+  assert.equal(queryRequestsGenerativeAi(genAiQuery), true);
+  assert.equal(queryRequestsGenerativeAi('أثر الذكاء الاصطناعي في التعليم الجامعي'), false);
+  assert.equal(queryRequestsGenerativeAi('أثر الذكاء الاصطناعي التوليدي في التعليم الجامعي'), true);
+
+  const profile = analyzeQueryConstraints(genAiQuery, 'academic');
+  assert.equal(profile.aiScopeRequired, 'generative_ai');
+
+  const generalAiPaper = makeCandidate({
+    title: 'Artificial Intelligence Adoption Among University Students',
+    publisher: 'Education and Information Technologies',
+    year: '2025',
+    snippet: 'Examines general AI tools, self-control, and self-efficacy in undergraduate education.',
+  });
+  const genAiPaper = makeCandidate({
+    title: 'Generative AI and ChatGPT Use Among University Students',
+    publisher: 'Computers & Education',
+    year: '2025',
+    snippet: 'Evaluates large language models and generative AI feedback in university writing courses.',
+  });
+
+  assert.equal(classifyAiScope(generalAiPaper), 'general_ai');
+  assert.equal(classifyAiScope(genAiPaper), 'generative_ai');
+
+  const tokens = ['generative', 'ai', 'chatgpt', 'university', 'students'];
+  const dateRange = parseRequestedDateRange(genAiQuery, 2026);
+  const genRes = scoreSemanticRelevance(generalAiPaper, genAiQuery, 'academic', tokens, dateRange);
+  const specificRes = scoreSemanticRelevance(genAiPaper, genAiQuery, 'academic', tokens, dateRange);
+
+  assert.equal(genRes.aiScope, 'general_ai');
+  assert.notEqual(genRes.tier, 'direct', 'General AI paper must not be labeled direct for a Generative AI query');
+  assert.equal(genRes.tier, 'supporting');
+  assert.equal(specificRes.aiScope, 'generative_ai');
+  assert.equal(specificRes.tier, 'direct');
+});
+
+test('academic books and edited volumes are never classified as empirical studies or direct field evidence', () => {
+  const editedBook = makeCandidate({
+    title: 'Emancipatory Education without Boundaries in the Age of Artificial Intelligence',
+    publisher: 'Palgrave Macmillan',
+    year: '2025',
+    url: 'https://eric.ed.gov/?id=ED678210',
+    doi: '10.1007/978-3-031-97999-6',
+    isbn: ['978-3-031-97998-9'],
+    providerRawType: 'books collected works - general edited-book',
+    snippet: 'This edited book explores empirical evidence and strategies for AI in higher education.',
+  });
+
+  const format = classifyPublicationFormat(editedBook);
+  assert.equal(format, 'edited_book');
+
+  const studyType = classifyStudyType(editedBook);
+  assert.notEqual(studyType.studyType, 'empirical');
+  assert.equal(studyType.studyType, 'theoretical_framework');
+
+  const query = 'Impact of AI in higher education 2022-2026';
+  const rel = scoreSemanticRelevance(
+    editedBook,
+    query,
+    'academic',
+    ['ai', 'higher', 'education'],
+    parseRequestedDateRange(query, 2026)
+  );
+  assert.notEqual(rel.tier, 'direct');
+  assert.equal(rel.publicationFormat, 'edited_book');
+
+  const aligned = enforceFindingEvidenceAlignment(
+    'نتيجة بحثية [1]: يستعرض الكتاب استراتيجيات استخدام الذكاء الاصطناعي في التعليم العالي.',
+    [{ sourceType: 'peer_reviewed', evidenceTier: 'supporting', year: '2025', publicationFormat: 'edited_book' }],
+    true
+  );
+  assert.equal(
+    aligned,
+    'كتاب أكاديمي / فصل مرجعي [1]: يستعرض الكتاب استراتيجيات استخدام الذكاء الاصطناعي في التعليم العالي.'
+  );
+});
+
+test('enforceComparisonEvidenceGuard neutralizes preferential wording without direct comparative evidence', () => {
+  const nonComparativeSources = [
+    {
+      sourceType: 'peer_reviewed' as const,
+      evidenceTier: 'direct' as const,
+      year: '2025',
+      studyType: 'descriptive_qualitative' as const,
+      title: 'University student perceptions of AI',
+      snippet: 'Survey of student attitudes toward AI tools.',
+    },
+  ];
+  const rows = [
+    {
+      dimension: 'التفاعل والتخصيص',
+      primaryOption: 'الذكاء الاصطناعي هو الأنسب للتخصيص',
+      alternativeOption: 'التدريس التقليدي',
+      note: 'الأفضل لتحسين الفهم.',
+    },
+  ];
+  const guarded = enforceComparisonEvidenceGuard(rows, nonComparativeSources, true);
+  assert.equal(guarded.sufficient, false);
+  assert.ok(guarded.warning);
+  assert.equal(guarded.rows[0].primaryOption.includes('الأنسب'), false);
+  assert.equal(guarded.rows[0].note.includes('الأفضل'), false);
+
+  const comparativeSources = [
+    {
+      sourceType: 'peer_reviewed' as const,
+      evidenceTier: 'direct' as const,
+      year: '2025',
+      studyType: 'empirical' as const,
+      title: 'AI Tutoring Compared to Traditional Instruction',
+      snippet: 'Pretest-posttest study with a control group comparing AI versus traditional resources.',
+    },
+    {
+      sourceType: 'peer_reviewed' as const,
+      evidenceTier: 'direct' as const,
+      year: '2024',
+      studyType: 'literature_review' as const,
+      title: 'Meta-analysis of Intelligent Tutoring vs Traditional Classroom',
+      snippet: 'Synthesizes 40 studies comparing AI tutoring against traditional teaching.',
+    },
+  ];
+  const allowed = enforceComparisonEvidenceGuard(rows, comparativeSources, true);
+  assert.equal(allowed.sufficient, true);
+  assert.equal(allowed.warning, undefined);
+  assert.equal(allowed.rows[0].primaryOption, rows[0].primaryOption);
+});
+
+test('computeTemporalCoverageNotice warns when sources do not span the requested date range', () => {
+  const range = parseRequestedDateRange('AI in higher education 2022-2026', 2026);
+  const onlyRecent = [
+    { sourceType: 'peer_reviewed' as const, evidenceTier: 'direct' as const, year: '2025' },
+    { sourceType: 'peer_reviewed' as const, evidenceTier: 'direct' as const, year: '2026' },
+  ];
+  const noticeAr = computeTemporalCoverageNotice(onlyRecent, range, true);
+  assert.ok(noticeAr);
+  assert.ok(noticeAr?.includes('2025–2026'));
+  assert.ok(noticeAr?.includes('2022–2026'));
+
+  const fullSpan = [
+    { sourceType: 'peer_reviewed' as const, evidenceTier: 'direct' as const, year: '2022' },
+    { sourceType: 'peer_reviewed' as const, evidenceTier: 'direct' as const, year: '2025' },
+    { sourceType: 'peer_reviewed' as const, evidenceTier: 'direct' as const, year: '2026' },
+  ];
+  assert.equal(computeTemporalCoverageNotice(fullSpan, range, true), undefined);
+});
+
