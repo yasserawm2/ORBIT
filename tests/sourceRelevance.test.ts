@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  analyzeQueryConstraints,
   buildDiagnosticsSummary,
   classifyEvidenceAlignedRecency,
+  classifyStudyType,
   detectResearchDomain,
+  detectTargetEducationLevel,
   enforceFindingEvidenceAlignment,
   parseRequestedDateRange,
   scoreSemanticRelevance,
@@ -239,4 +242,333 @@ test('sourceDiagnostics arithmetic reconciles raw discovered, unique, accepted, 
   assert.equal(summary.rawAccountedMatches, true); // 20 === 14 + 4 + 2
   assert.equal(summary.uniqueAccountedMatches, true); // 14 === 7 + (5 + 2)
   assert.equal(summary.uniqueRejectedTotal, 7);
+});
+
+test('higher-education query classifies K-12 studies as contextual (retained, never direct) while keeping university studies direct', () => {
+  const query = 'Impact of generative AI on university students learning outcomes in higher education 2022-2026';
+  const dateRange = parseRequestedDateRange(query, 2026);
+  const domain = detectResearchDomain(query, 'academic');
+
+  assert.equal(domain.primary, 'education');
+  assert.equal(domain.isEducationFocus, true);
+  assert.equal(domain.targetEducationLevel, 'higher_education');
+
+  const tokens = ['generative', 'ai', 'university', 'students', 'learning', 'outcomes', 'higher', 'education'];
+
+  const universityStudy = makeCandidate({
+    title: 'Generative AI Tutoring and Learning Outcomes Among Undergraduate University Students',
+    publisher: 'Computers & Education',
+    year: '2025',
+    snippet: 'A quasi-experimental pretest-posttest study with a control group (n = 140) evaluating adaptive AI tutoring in undergraduate courses.',
+    educationLevels: ['Higher Education'],
+  });
+  const uRes = scoreSemanticRelevance(universityStudy, query, 'academic', tokens, dateRange);
+  assert.ok(uRes.score > 0);
+  assert.equal(uRes.tier, 'direct');
+  assert.equal(uRes.sourceEducationLevel, 'higher_education');
+  assert.equal(uRes.populationMatch, 'exact');
+  assert.equal(uRes.studyType, 'empirical');
+
+  const elementaryStudy = makeCandidate({
+    title: 'Generative AI Learning Tools in Elementary School Classrooms',
+    publisher: 'Primary Education Journal',
+    year: '2025',
+    snippet: 'Evaluates AI reading assistants with grade 4 primary school pupils.',
+    educationLevels: ['Elementary Education'],
+  });
+  const kRes = scoreSemanticRelevance(elementaryStudy, query, 'academic', tokens, dateRange);
+  assert.ok(kRes.score > 0, 'Useful K-12 study should be preserved as contextual, not silently deleted');
+  assert.equal(kRes.tier, 'contextual');
+  assert.equal(kRes.populationMatch, 'adjacent_k12');
+  assert.equal(kRes.sourceEducationLevel, 'k12');
+
+  const arQuery = 'أثر الذكاء الاصطناعي في التعليم الجامعي على تحصيل طلاب الجامعات';
+  assert.equal(detectTargetEducationLevel(arQuery), 'higher_education');
+  const arSecondaryPaper = makeCandidate({
+    title: 'توظيف الذكاء الاصطناعي في التعليم الثانوي وأثره على التلاميذ',
+    publisher: 'مجلة التربية',
+    year: '2025',
+    snippet: 'دراسة حول تطبيقات الذكاء الاصطناعي في المدرسة الثانوية.',
+  });
+  const arKRes = scoreSemanticRelevance(arSecondaryPaper, arQuery, 'academic', ['الذكاء', 'الاصطناعي', 'التعليم', 'الجامعي'], dateRange);
+  assert.ok(arKRes.score > 0);
+  assert.equal(arKRes.tier, 'contextual');
+  assert.equal(arKRes.populationMatch, 'adjacent_k12');
+
+  const arUnspecifiedPaper = makeCandidate({
+    title: 'تطبيقات الذكاء الاصطناعي في تطوير العملية التعليمية',
+    publisher: 'مجلة تكنولوجيا التعليم',
+    year: '2025',
+    snippet: 'يتناول البحث استخدامات الذكاء الاصطناعي في التعليم بشكل عام دون تحديد المرحلة.',
+  });
+  const arUnkRes = scoreSemanticRelevance(arUnspecifiedPaper, arQuery, 'academic', ['الذكاء', 'الاصطناعي', 'التعليم', 'الجامعي'], dateRange);
+  assert.ok(arUnkRes.score > 0);
+  assert.notEqual(arUnkRes.tier, 'direct', 'Unspecified population must not be promoted to direct for university query');
+  assert.equal(arUnkRes.populationMatch, 'not_specified');
+});
+
+test('classifyStudyType strictly separates methodologies and returns unknown when ambiguous', () => {
+  assert.equal(
+    classifyStudyType({
+      title: 'Effects of AI Tutors: A Randomized Controlled Trial',
+      snippet: 'Undergraduate participants completed a pretest-posttest evaluation with a control group (n = 180, p < 0.01).',
+    }).studyType,
+    'empirical'
+  );
+
+  assert.equal(
+    classifyStudyType({
+      title: 'Faculty Perspectives on ChatGPT: A Qualitative Study',
+      snippet: 'We conducted semi-structured interviews and thematic analysis across 22 lecturers.',
+    }).studyType,
+    'descriptive_qualitative'
+  );
+
+  assert.equal(
+    classifyStudyType({
+      title: 'AI in Higher Education: A Systematic Review and Meta-Analysis',
+      snippet: 'Following PRISMA guidelines, 48 peer-reviewed papers were synthesized.',
+    }).studyType,
+    'literature_review'
+  );
+
+  assert.equal(
+    classifyStudyType({
+      title: 'A Conceptual Framework for Responsible Generative AI Integration',
+      snippet: 'This position paper presents a proposed architecture for institutional governance.',
+    }).studyType,
+    'theoretical_framework'
+  );
+
+  // Generic words MUST return unknown — never guess!
+  assert.equal(
+    classifyStudyType({
+      title: 'Analysis of AI Impact and Research Trends in Universities',
+      snippet: 'This study discusses the role and effect of artificial intelligence in modern education.',
+    }).studyType,
+    'unknown'
+  );
+  assert.equal(
+    classifyStudyType({
+      title: 'دراسة حول أثر الذكاء الاصطناعي وتحليل تحدياته في الجامعات',
+      snippet: 'يتناول هذا البحث دور الذكاء الاصطناعي وتأثيره العام على التعليم.',
+    }).studyType,
+    'unknown'
+  );
+});
+
+test('enforceFindingEvidenceAlignment blocks theoretical-as-empirical and overgeneralization claims', () => {
+  const sources = [
+    {
+      sourceType: 'peer_reviewed' as const,
+      evidenceTier: 'direct' as const,
+      recency: 'recent' as const,
+      year: '2025',
+      studyType: 'theoretical_framework' as const,
+    },
+    {
+      sourceType: 'peer_reviewed' as const,
+      evidenceTier: 'direct' as const,
+      recency: 'recent' as const,
+      year: '2025',
+      studyType: 'empirical' as const,
+    },
+  ];
+
+  assert.equal(
+    enforceFindingEvidenceAlignment('Verified finding [1]: Adaptive tutoring improves retention.', sources, false),
+    'Theoretical framework [1]: Adaptive tutoring improves retention.'
+  );
+  assert.equal(
+    enforceFindingEvidenceAlignment('نتيجة بحثية [1]: الإطار المقترح يحسّن الفهم.', sources, true),
+    'إطار نظري / مقترح [1]: الإطار المقترح يحسّن الفهم.'
+  );
+
+  assert.equal(
+    enforceFindingEvidenceAlignment('Verified finding [2]: AI improves grades at all universities.', sources, false),
+    'Scoped finding [2] (do not generalize beyond study context): AI improves grades at all universities.'
+  );
+  assert.equal(
+    enforceFindingEvidenceAlignment('نتيجة بحثية [2]: يرفع الذكاء الاصطناعي تحصيل جميع الطلاب.', sources, true),
+    'نتيجة محدودة النطاق [2] (لا تُعمَّم على جميع المؤسسات): يرفع الذكاء الاصطناعي تحصيل جميع الطلاب.'
+  );
+});
+
+test('general university query has no strict constraints and keeps university AI study direct', () => {
+  const query = 'أثر الذكاء الاصطناعي في التعليم الجامعي على تحصيل طلاب الجامعات 2022-2026';
+  const profile = analyzeQueryConstraints(query, 'academic');
+  assert.equal(profile.hasStrictConstraints, false);
+  assert.equal(profile.targetAudience, 'higher_education');
+  assert.equal(profile.disciplines.length, 0);
+  assert.equal(profile.geographies.length, 0);
+  assert.equal(profile.technicalMethodConstraints.length, 0);
+
+  const study = makeCandidate({
+    title: 'Evaluating Generative AI Tutoring Among Undergraduate University Students',
+    publisher: 'Computers & Education',
+    year: '2025',
+    snippet: 'A quasi-experimental evaluation of AI tutoring on learning outcomes in university courses.',
+  });
+  const res = scoreSemanticRelevance(
+    study,
+    query,
+    'academic',
+    ['artificial', 'intelligence', 'higher', 'education', 'university', 'students'],
+    parseRequestedDateRange(query, 2026)
+  );
+  assert.equal(res.tier, 'direct');
+  assert.equal(res.constraintEval?.matchType, 'exact_general');
+  assert.equal(res.constraintEval?.allRequiredConstraintsMatched, true);
+});
+
+test('specialized university query promotes exact discipline/method matches to direct and downgrades generic studies', () => {
+  const query = 'AI tutoring using virtual reality in undergraduate engineering education 2022-2026';
+  const profile = analyzeQueryConstraints(query, 'academic');
+  assert.equal(profile.hasStrictConstraints, true);
+  assert.deepEqual(profile.disciplines.map((d) => d.id), ['engineering']);
+  assert.deepEqual(profile.technicalMethodConstraints.map((t) => t.id), ['vr_ar_metaverse']);
+  assert.equal(profile.targetAudience, 'higher_education');
+
+  const tokens = ['ai', 'tutoring', 'virtual', 'reality', 'engineering', 'undergraduate', 'education'];
+  const dateRange = parseRequestedDateRange(query, 2026);
+
+  const exactMatch = makeCandidate({
+    title: 'AI Tutoring in Virtual Reality for Undergraduate Engineering Students',
+    publisher: 'Journal of Engineering Education',
+    year: '2025',
+    snippet: 'Evaluates an AI-assisted virtual reality lab with 120 undergraduate engineering students.',
+  });
+  const partialMatch = makeCandidate({
+    title: 'Generative AI Tutors in Undergraduate Engineering Courses',
+    publisher: 'Engineering Education Review',
+    year: '2025',
+    snippet: 'Examines AI homework assistants with university engineering cohorts.',
+  });
+  const genericHigherEd = makeCandidate({
+    title: 'AI Adoption Among University Students: A Survey',
+    publisher: 'Higher Education Quarterly',
+    year: '2025',
+    snippet: 'Surveys university students on their general attitudes toward generative AI tools.',
+  });
+
+  const exactRes = scoreSemanticRelevance(exactMatch, query, 'academic', tokens, dateRange);
+  const partialRes = scoreSemanticRelevance(partialMatch, query, 'academic', tokens, dateRange);
+  const genericRes = scoreSemanticRelevance(genericHigherEd, query, 'academic', tokens, dateRange);
+
+  assert.equal(exactRes.tier, 'direct');
+  assert.equal(exactRes.constraintEval?.matchType, 'exact_constrained');
+  assert.equal(partialRes.tier, 'supporting');
+  assert.equal(partialRes.constraintEval?.matchType, 'broad_topic_only');
+  assert.ok(partialRes.constraintEval?.missingIds.includes('vr_ar_metaverse'));
+  assert.equal(genericRes.tier, 'contextual', 'Generic higher-ed AI study must be retained as contextual, never direct');
+  assert.ok(genericRes.score > 0);
+  assert.equal(genericRes.constraintEval?.matchType, 'contextual_only');
+});
+
+test('discipline plus geography query requires both constraints for direct classification', () => {
+  const query = 'استخدام الذكاء الاصطناعي في تعليم الطب في الجامعات السعودية 2022-2026';
+  const profile = analyzeQueryConstraints(query, 'academic');
+  assert.equal(profile.hasStrictConstraints, true);
+  assert.equal(profile.targetAudience, 'higher_education');
+  assert.deepEqual(profile.disciplines.map((d) => d.id), ['medicine']);
+  assert.deepEqual(profile.geographies.map((g) => g.id), ['saudi_arabia']);
+
+  const tokens = ['artificial', 'intelligence', 'medical', 'education', 'saudi', 'arabia', 'university'];
+  const dateRange = parseRequestedDateRange(query, 2026);
+
+  const exactPaper = makeCandidate({
+    title: 'Artificial Intelligence in Medical Education at Saudi Arabian Universities',
+    publisher: 'BMC Medical Education',
+    year: '2025',
+    snippet: 'Evaluates AI diagnostic training tools with medical students in Saudi Arabia.',
+  });
+  const medicineOnlyPaper = makeCandidate({
+    title: 'Artificial Intelligence Tools in Medical Education: A Multicenter Study',
+    publisher: 'Academic Medicine',
+    year: '2025',
+    snippet: 'Explores AI tutoring for medical students across European hospitals.',
+  });
+  const saudiOnlyPaper = makeCandidate({
+    title: 'Generative AI Acceptance Among University Students in Saudi Arabia',
+    publisher: 'Education and Information Technologies',
+    year: '2025',
+    snippet: 'Surveys undergraduate students in Saudi universities regarding ChatGPT adoption.',
+  });
+  const genericPaper = makeCandidate({
+    title: 'Generative AI in Higher Education Classrooms in China',
+    publisher: 'Computers & Education',
+    year: '2025',
+    snippet: 'Examines general university student outcomes with AI assistants.',
+  });
+
+  const exactRes = scoreSemanticRelevance(exactPaper, query, 'academic', tokens, dateRange);
+  const medRes = scoreSemanticRelevance(medicineOnlyPaper, query, 'academic', tokens, dateRange);
+  const saudiRes = scoreSemanticRelevance(saudiOnlyPaper, query, 'academic', tokens, dateRange);
+  const genRes = scoreSemanticRelevance(genericPaper, query, 'academic', tokens, dateRange);
+
+  assert.equal(exactRes.tier, 'direct');
+  assert.equal(exactRes.constraintEval?.allRequiredConstraintsMatched, true);
+  assert.equal(medRes.tier, 'supporting');
+  assert.equal(medRes.constraintEval?.matchType, 'broad_topic_only');
+  assert.equal(saudiRes.tier, 'supporting');
+  assert.equal(saudiRes.constraintEval?.matchType, 'broad_topic_only');
+  assert.equal(genRes.tier, 'contextual');
+  assert.ok(genRes.score > 0);
+});
+
+test('multi-constraint query with no direct studies (quantum AI + philosophy + Andorra) preserves general studies without labeling them direct', () => {
+  const query = 'الذكاء الاصطناعي الكمي في تعليم الفلسفة بأندورا';
+  const profile = analyzeQueryConstraints(query, 'academic');
+  assert.equal(profile.hasStrictConstraints, true);
+  assert.deepEqual(profile.disciplines.map((d) => d.id), ['philosophy']);
+  assert.deepEqual(profile.geographies.map((g) => g.id), ['andorra']);
+  assert.deepEqual(profile.technicalMethodConstraints.map((t) => t.id), ['quantum']);
+
+  const tokens = ['quantum', 'artificial', 'intelligence', 'philosophy', 'andorra', 'education', 'university'];
+  const dateRange = parseRequestedDateRange(query, 2026);
+
+  const generalHigherEdStudies = [
+    makeCandidate({
+      title: 'Evaluating the use of AI in the design of learning situations by university students',
+      publisher: 'Frontiers in Psychology',
+      year: '2025',
+      snippet: 'Studies 238 undergraduate students using AI tools for learning design.',
+    }),
+    makeCandidate({
+      title: 'Is Artificial Intelligence Use Related to Self-Control among University Students?',
+      publisher: 'Education and Information Technologies',
+      year: '2025',
+      snippet: 'Examines general university AI adoption and self-control in education.',
+    }),
+  ];
+
+  const results = generalHigherEdStudies.map((s) =>
+    scoreSemanticRelevance(s, query, 'academic', tokens, dateRange)
+  );
+
+  for (const r of results) {
+    assert.ok(r.score > 0, 'Useful broader university studies must be retained, not deleted');
+    assert.notEqual(r.tier, 'direct', 'General higher-ed AI studies must NEVER be classified as direct');
+    assert.equal(r.tier, 'contextual');
+    assert.equal(r.constraintEval?.allRequiredConstraintsMatched, false);
+    assert.equal(r.constraintEval?.missingIds.length, 3);
+  }
+
+  // Verify partial match (philosophy only) becomes supporting, NOT direct
+  const philosophyAiStudy = makeCandidate({
+    title: 'Teaching Philosophy with Generative AI in Higher Education',
+    publisher: 'Teaching Philosophy',
+    year: '2025',
+    snippet: 'Discusses undergraduate philosophy seminars using AI assistants.',
+  });
+  const philRes = scoreSemanticRelevance(philosophyAiStudy, query, 'academic', tokens, dateRange);
+  assert.equal(philRes.tier, 'supporting');
+  assert.equal(philRes.constraintEval?.matchedRequiredCount, 1);
+  assert.equal(philRes.constraintEval?.allRequiredConstraintsMatched, false);
+
+  // Zero exact constrained direct matches => academicEvidenceSufficient must be false
+  const exactConstrainedDirectCount = [...results, philRes].filter(
+    (r) => r.tier === 'direct' && r.constraintEval?.matchType === 'exact_constrained'
+  ).length;
+  assert.equal(exactConstrainedDirectCount, 0);
 });

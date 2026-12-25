@@ -8,7 +8,29 @@ export type ResearchDomain =
   | 'technology'
   | 'general';
 
-export type EvidenceTier = 'direct' | 'supporting' | 'contextual';
+export type EvidenceTier = 'direct' | 'supporting' | 'contextual' | 'excluded';
+
+export type EducationLevel =
+  | 'higher_education'
+  | 'k12'
+  | 'vocational'
+  | 'general_education'
+  | 'unknown';
+
+export type PopulationMatch =
+  | 'exact'
+  | 'broad'
+  | 'adjacent_k12'
+  | 'adjacent_higher_ed'
+  | 'mismatch'
+  | 'not_specified';
+
+export type StudyType =
+  | 'empirical'
+  | 'descriptive_qualitative'
+  | 'literature_review'
+  | 'theoretical_framework'
+  | 'unknown';
 
 export interface DateRangeSpec {
   startYear?: number;
@@ -25,6 +47,7 @@ export interface DomainProfile {
   isEducationFocus: boolean;
   isHealthFocus: boolean;
   activeSubtopics: string[];
+  targetEducationLevel: EducationLevel;
 }
 
 export interface RelevanceCandidate {
@@ -36,6 +59,43 @@ export interface RelevanceCandidate {
   sourceType: ResearchSourceType;
   authorityScore: number;
   isWikipedia?: boolean;
+  providerRawType?: string;
+  educationLevels?: string[];
+}
+
+export type MatchType =
+  | 'exact_constrained'
+  | 'exact_general'
+  | 'broad_topic_only'
+  | 'contextual_only';
+
+export interface ConstraintItem {
+  id: string;
+  labelEn: string;
+  labelAr: string;
+  terms: string[];
+  category: 'discipline' | 'geography' | 'technical_method';
+  required: boolean;
+}
+
+export interface QueryProfile {
+  coreTopic: string[];
+  disciplines: ConstraintItem[];
+  targetAudience: EducationLevel;
+  geographies: ConstraintItem[];
+  technicalMethodConstraints: ConstraintItem[];
+  hasStrictConstraints: boolean;
+}
+
+export interface ConstraintEvaluation {
+  matchedIds: string[];
+  missingIds: string[];
+  missingLabelsEn: string[];
+  missingLabelsAr: string[];
+  matchedRequiredCount: number;
+  requiredCount: number;
+  allRequiredConstraintsMatched: boolean;
+  matchType: MatchType;
 }
 
 export interface SemanticRelevanceResult {
@@ -47,6 +107,12 @@ export interface SemanticRelevanceResult {
   inRequestedRange: boolean;
   isFoundationalCandidate: boolean;
   reason: string;
+  sourceEducationLevel: EducationLevel;
+  populationMatch: PopulationMatch;
+  studyType: StudyType;
+  studyTypeReason: string;
+  queryProfile?: QueryProfile;
+  constraintEval?: ConstraintEvaluation;
 }
 
 interface ConceptGroup {
@@ -528,7 +594,14 @@ function matchesTerm(textLower: string, textArNorm: string, term: string): boole
   const isAr = /[\u0600-\u06FF]/.test(term);
   if (isAr) {
     const tNorm = normalizeArabicLoose(term);
-    return textLower.includes(term.toLowerCase()) || (tNorm.length >= 2 && textArNorm.includes(tNorm));
+    if (textLower.includes(term.toLowerCase())) return true;
+    if (tNorm.length < 2) return false;
+    // Short Arabic terms (<= 3 chars, e.g. طب, مصر) use loose boundary matching to avoid false substrings
+    if (tNorm.length <= 3) {
+      const rx = new RegExp(`(?:^|[^a-z0-9\\u0600-\\u06FF])(?:و|ف|ب|ل|ك)?(?:ال)?${escapeRegex(tNorm)}(?:$|[^a-z0-9\\u0600-\\u06FF])`, 'i');
+      return rx.test(textArNorm);
+    }
+    return textArNorm.includes(tNorm);
   }
   const t = term.toLowerCase();
   if (t.includes(' ') || t.includes('-')) {
@@ -622,6 +695,664 @@ export function parseRequestedDateRange(rawQuery: string, currentYear = new Date
   };
 }
 
+const HIGHER_ED_TERMS = [
+  'higher education',
+  'tertiary education',
+  'university',
+  'universities',
+  'college',
+  'colleges',
+  'undergraduate',
+  'undergraduates',
+  'postgraduate',
+  'graduate student',
+  'graduate students',
+  'doctoral',
+  'phd student',
+  'faculty',
+  'professor',
+  'lecturer',
+  'campus',
+  'bachelor',
+  'master degree',
+  "master's",
+  'college student',
+  'college students',
+  'university student',
+  'university students',
+  'academic staff',
+  'stem undergraduate',
+  'medical student',
+  'engineering student',
+  'التعليم الجامعي',
+  'التعليم العالي',
+  'الجامعي',
+  'الجامعية',
+  'الجامعة',
+  'الجامعات',
+  'طلاب الجامعات',
+  'طلبة الجامعات',
+  'طالب جامعي',
+  'طلاب الجامعة',
+  'المرحلة الجامعية',
+  'البكالوريوس',
+  'الماجستير',
+  'الدراسات العليا',
+  'أعضاء هيئة التدريس',
+  'كلية',
+  'كليات',
+];
+
+const K12_TERMS = [
+  'k-12',
+  'k12',
+  'kindergarten',
+  'preschool',
+  'pre-school',
+  'elementary school',
+  'elementary classroom',
+  'elementary classrooms',
+  'elementary student',
+  'elementary students',
+  'primary school',
+  'primary education',
+  'primary classroom',
+  'middle school',
+  'junior high',
+  'secondary school',
+  'secondary education',
+  'high school',
+  'schoolchild',
+  'schoolchildren',
+  'school student',
+  'school students',
+  'pupils',
+  'pupil',
+  'grade 1',
+  'grade 2',
+  'grade 3',
+  'grade 4',
+  'grade 5',
+  'grade 6',
+  'grade 7',
+  'grade 8',
+  'grade 9',
+  'grade 10',
+  'grade 11',
+  'grade 12',
+  'grades k-12',
+  'early childhood',
+  'المدرسة الابتدائية',
+  'المرحلة الابتدائية',
+  'طلاب الابتدائية',
+  'تلاميذ الابتدائية',
+  'التعليم الابتدائي',
+  'المدرسة الإعدادية',
+  'المرحلة الإعدادية',
+  'المرحلة المتوسطة',
+  'المدرسة الثانوية',
+  'المرحلة الثانوية',
+  'طلاب الثانوية',
+  'التعليم الثانوي',
+  'المدارس الابتدائية',
+  'المدارس الثانوية',
+  'رياض الأطفال',
+  'التعليم العام',
+  'التعليم المدرسي',
+  'الصف الرابع',
+  'الصف الخامس',
+  'الصف السادس',
+  'التلاميذ',
+];
+
+const VOCATIONAL_TERMS = [
+  'vocational education',
+  'vocational training',
+  'tvet',
+  'technical education',
+  'apprenticeship',
+  'community college',
+  'trade school',
+  'التعليم المهني',
+  'التدريب المهني',
+  'التعليم التقني',
+];
+
+export function detectTargetEducationLevel(text: string): EducationLevel {
+  if (!text) return 'unknown';
+  const lower = text.toLowerCase();
+  const arNorm = normalizeArabicLoose(text);
+  const higherHits = countDistinctMatches(lower, arNorm, HIGHER_ED_TERMS);
+  const k12Hits = countDistinctMatches(lower, arNorm, K12_TERMS);
+  const vocHits = countDistinctMatches(lower, arNorm, VOCATIONAL_TERMS);
+
+  if (higherHits.length > 0 && k12Hits.length === 0) return 'higher_education';
+  if (k12Hits.length > 0 && higherHits.length === 0) return 'k12';
+  if (vocHits.length > 0 && higherHits.length === 0 && k12Hits.length === 0) return 'vocational';
+  if (higherHits.length > 0 && k12Hits.length > 0) {
+    return higherHits.length >= k12Hits.length ? 'higher_education' : 'k12';
+  }
+  if (EDU_QUERY_REGEX.test(text)) return 'general_education';
+  return 'unknown';
+}
+
+export function detectSourceEducationLevel(src: Pick<RelevanceCandidate, 'title' | 'snippet' | 'publisher' | 'educationLevels'>): EducationLevel {
+  // 1. Trust official structured educationlevel tags from ERIC when available
+  if (Array.isArray(src.educationLevels) && src.educationLevels.length > 0) {
+    const joined = src.educationLevels.join(' ').toLowerCase();
+    const hasHigher = /(higher education|postsecondary|undergraduate|graduate|two year colleges|adult education|college)/i.test(joined);
+    const hasK12 = /(elementary|secondary|kindergarten|preschool|early childhood|primary|middle school|high school|grade \d|junior high)/i.test(joined);
+    if (hasHigher && !hasK12) return 'higher_education';
+    if (hasK12 && !hasHigher) return 'k12';
+  }
+
+  // 2. Strong title signals
+  const titleLower = (src.title || '').toLowerCase().replace(/[-_]+/g, ' ');
+  const titleAr = normalizeArabicLoose(titleLower);
+  const titleHigher = countDistinctMatches(titleLower, titleAr, HIGHER_ED_TERMS);
+  const titleK12 = countDistinctMatches(titleLower, titleAr, K12_TERMS);
+  if (titleHigher.length > 0 && titleK12.length === 0) return 'higher_education';
+  if (titleK12.length > 0 && titleHigher.length === 0) return 'k12';
+
+  // 3. Venue / journal signals
+  const pubLower = (src.publisher || '').toLowerCase();
+  const pubHigher = /(higher education|university|college|undergraduate|postgraduate|التعليم العالي|الجامعي)/.test(pubLower);
+  const pubK12 = /(elementary|primary school|secondary school|high school|early childhood|k-12|childhood education)/.test(pubLower);
+  if (pubHigher && !pubK12 && titleK12.length === 0) return 'higher_education';
+  if (pubK12 && !pubHigher && titleHigher.length === 0) return 'k12';
+
+  // 4. Abstract/snippet signals
+  const snipLower = (src.snippet || '').toLowerCase().replace(/[-_]+/g, ' ');
+  const snipAr = normalizeArabicLoose(snipLower);
+  const snipHigher = countDistinctMatches(snipLower, snipAr, HIGHER_ED_TERMS);
+  const snipK12 = countDistinctMatches(snipLower, snipAr, K12_TERMS);
+  const snipVoc = countDistinctMatches(snipLower, snipAr, VOCATIONAL_TERMS);
+
+  if (snipHigher.length > 0 && snipK12.length === 0) return 'higher_education';
+  if (snipK12.length > 0 && snipHigher.length === 0) return 'k12';
+  if (snipVoc.length > 0 && snipHigher.length === 0 && snipK12.length === 0) return 'vocational';
+  if (snipHigher.length > 0 && snipK12.length > 0) {
+    return snipHigher.length >= snipK12.length ? 'higher_education' : 'k12';
+  }
+  return 'unknown';
+}
+
+/**
+ * Classifies study methodology ONLY when explicit methodological evidence exists
+ * in structured provider metadata, title, or abstract. Never guesses from generic
+ * words such as "study", "analysis", "research", "impact", "دراسة", or "تحليل".
+ */
+export function classifyStudyType(
+  src: Pick<RelevanceCandidate, 'title' | 'snippet' | 'providerRawType'>
+): { studyType: StudyType; reason: string } {
+  const rawType = (src.providerRawType || '').toLowerCase();
+  const text = `${src.title || ''} ${src.snippet || ''}`.toLowerCase();
+
+  // 1. Literature reviews / meta-analyses / bibliometric reviews (check structured type first)
+  const reviewRegex =
+    /\b(systematic review|meta[- ]analysis|meta[- ]analytic|scoping review|umbrella review|narrative review|literature review|integrative review|bibliometric review|bibliometric analysis|rapid review|prisma)\b|(?:مراجعة منهجية|مراجعة أدبية|مراجعة الأدبيات|تحليل بعدي|تحليل تلوي|مراجعة استطلاعية|دراسة ببليومترية|تحليل ببليومتري)/i;
+  if (/\breview\b/.test(rawType) && !/\bpeer[- ]review/i.test(rawType)) {
+    return { studyType: 'literature_review', reason: 'Provider metadata explicitly identifies this as a review.' };
+  }
+  if (reviewRegex.test(text)) {
+    return { studyType: 'literature_review', reason: 'Explicit review/meta-analysis/PRISMA terminology found.' };
+  }
+
+  // 2. Empirical / experimental / quasi-experimental / quantitative evaluations
+  const empiricalRegex =
+    /\b(randomized controlled trial|randomised controlled trial|rct|quasi[- ]experimental|pre[- ]?test[- ]?post[- ]?test|pretest[- ]posttest|control group|experimental group|treatment group|field experiment|controlled experiment|natural experiment|difference[- ]in[- ]differences|regression analysis|structural equation modeling|longitudinal cohort|empirical evaluation|empirical investigation|empirical evidence|empirical study|mixed[- ]methods|p\s*[<≤=]\s*0\.\d+|cohen'?s d|effect size|odds ratio|\bn\s*=\s*\d{2,}\b|sample of\s+\d{2,}|participants completed)\b|(?:تجربة عشوائية|شبه تجريبية|شبه تجريبي|منهج تجريبي|دراسة تجريبية|مجموعة ضابطة|مجموعة تجريبية|اختبار قبلي|اختبار بعدي|قياس قبلي|قياس بعدي|دراسة ميدانية|تحليل انحدار|معادلة بنائية|حجم الأثر|دلالة إحصائية|حجم العينة)/i;
+  if (empiricalRegex.test(text)) {
+    return { studyType: 'empirical', reason: 'Explicit experimental, quasi-experimental, or quantitative methodology found.' };
+  }
+
+  // 3. Descriptive / qualitative / interview / survey-perception studies
+  const qualitativeDescriptiveRegex =
+    /\b(qualitative study|qualitative research|qualitative analysis|case study|multiple[- ]case study|semi[- ]structured interview|in[- ]depth interview|focus group|focus groups|thematic analysis|grounded theory|phenomenological|ethnograph|content analysis|descriptive study|descriptive research|descriptive survey|cross[- ]sectional survey|questionnaire survey|likert scale|faculty perspectives|student perceptions|teachers' perceptions|exploratory study)\b|(?:دراسة وصفية|منهج وصفي|دراسة نوعية|بحث نوعي|منهج نوعي|دراسة حالة|مقابلات شبه منظمة|مقابلة معمقة|مجموعات بؤرية|تحليل موضوعي|تحليل المحتوى|نظرية مجذرة|إثنوغراف|استبيان|تصورات الطلاب|تصورات الطلبة|آراء أعضاء هيئة التدريس|آراء المعلمين|اتجاهات الطلاب|دراسة استطلاعية|دراسة استكشافية)/i;
+  if (qualitativeDescriptiveRegex.test(text)) {
+    return { studyType: 'descriptive_qualitative', reason: 'Explicit qualitative, case-study, interview, or descriptive survey methodology found.' };
+  }
+
+  // 4. Theoretical / conceptual frameworks & technical design proposals
+  const theoreticalRegex =
+    /\b(conceptual framework|theoretical framework|proposed framework|proposed architecture|proposed model|reference architecture|position paper|perspective paper|opinion paper|commentary|editorial|thought piece|design proposal|system proposal|architectural proposal|theoretical analysis|theoretical model|conceptual model|conceptual paper)\b|(?:إطار نظري|إطار مفاهيمي|نموذج مفاهيمي|نموذج مقترح|مقترح تقني|بنية مقترحة|ورقة موقف|رؤية نظرية|تحليل نظري|افتتاحية|مقترح تصميمي)/i;
+  if (theoreticalRegex.test(text)) {
+    return { studyType: 'theoretical_framework', reason: 'Explicit theoretical/conceptual framework or technical proposal found.' };
+  }
+
+  // Never guess from generic words like "study", "paper", "analysis", "impact"
+  return {
+    studyType: 'unknown',
+    reason: 'Insufficient methodological detail in title, abstract, or provider metadata.',
+  };
+}
+
+// --- Structured Multi-Constraint Query Decomposition (EN / AR) ---
+
+const DISCIPLINE_CONSTRAINTS: Array<{
+  id: string;
+  labelEn: string;
+  labelAr: string;
+  terms: string[];
+  skipOnLaborOnly?: boolean;
+}> = [
+  {
+    id: 'philosophy',
+    labelEn: 'Philosophy',
+    labelAr: 'الفلسفة',
+    terms: ['philosophy', 'philosophical', 'epistemology', 'metaphysics', 'logic course', 'ethics education', 'الفلسفة', 'فلسفة', 'فلسفي', 'فلسفية', 'الفلسفي', 'الأخلاق'],
+  },
+  {
+    id: 'medicine',
+    labelEn: 'Medicine / Clinical',
+    labelAr: 'الطب والعلوم الصحية',
+    terms: ['medicine', 'medical', 'medical education', 'medical student', 'medical students', 'clinical education', 'dentistry', 'dental', 'pharmacy', 'nursing', 'surgery', 'surgical', 'الطب', 'طبية', 'طبي', 'طب الأسنان', 'الأسنان', 'الصيدلة', 'التمريض', 'الجراحة', 'سريري', 'كلية الطب'],
+  },
+  {
+    id: 'law',
+    labelEn: 'Law / Legal Studies',
+    labelAr: 'القانون',
+    terms: ['law school', 'legal education', 'legal studies', 'jurisprudence', 'law students', 'law student', 'القانون', 'قانون', 'قانوني', 'الحقوق', 'كلية الحقوق', 'الفقه', 'الشريعة'],
+  },
+  {
+    id: 'engineering',
+    labelEn: 'Engineering',
+    labelAr: 'الهندسة',
+    terms: ['engineering', 'civil engineering', 'mechanical engineering', 'electrical engineering', 'chemical engineering', 'engineering education', 'engineering students', 'الهندسة', 'هندسة', 'هندسي', 'هندسية', 'طلاب الهندسة', 'كلية الهندسة'],
+  },
+  {
+    id: 'mathematics',
+    labelEn: 'Mathematics',
+    labelAr: 'الرياضيات',
+    terms: ['mathematics', 'math education', 'calculus', 'algebra', 'geometry', 'mathematical', 'الرياضيات', 'رياضيات', 'الجبر', 'التفاضل', 'الهندسة الرياضية', 'الإحصاء'],
+  },
+  {
+    id: 'physics',
+    labelEn: 'Physics',
+    labelAr: 'الفيزياء',
+    terms: ['physics', 'physics education', 'الفيزياء', 'فيزياء', 'فيزيائي', 'فيزيائية'],
+  },
+  {
+    id: 'chemistry',
+    labelEn: 'Chemistry',
+    labelAr: 'الكيمياء',
+    terms: ['chemistry', 'chemical', 'chemistry education', 'الكيمياء', 'كيمياء', 'كيميائي'],
+  },
+  {
+    id: 'biology',
+    labelEn: 'Biology',
+    labelAr: 'الأحياء',
+    terms: ['biology', 'biological', 'biochemistry', 'life sciences', 'الأحياء', 'البيولوجيا', 'علم الأحياء', 'بيولوجي'],
+  },
+  {
+    id: 'computer_science',
+    labelEn: 'Computer Science / Programming',
+    labelAr: 'علوم الحاسب والبرمجة',
+    terms: ['computer science', 'software engineering', 'programming', 'coding education', 'علوم الحاسب', 'علوم الحاسوب', 'البرمجة', 'هندسة البرمجيات'],
+  },
+  {
+    id: 'history',
+    labelEn: 'History',
+    labelAr: 'التاريخ',
+    terms: ['history education', 'teaching history', 'history course', 'history students', 'تدريس التاريخ', 'تعليم التاريخ', 'تخصص التاريخ'],
+  },
+  {
+    id: 'literature_languages',
+    labelEn: 'Literature & Languages',
+    labelAr: 'الأدب واللغات',
+    terms: ['literature', 'linguistics', 'translation', 'second language', 'foreign language', 'efl', 'esl', 'language learning', 'arabic language', 'english language', 'الأدب', 'اللغويات', 'اللسانيات', 'الترجمة', 'اللغة العربية', 'اللغة الإنجليزية', 'تعليم اللغات'],
+  },
+  {
+    id: 'business_economics',
+    labelEn: 'Business / Economics / Accounting',
+    labelAr: 'الأعمال والاقتصاد والمحاسبة',
+    terms: ['accounting', 'finance', 'marketing', 'business education', 'business school', 'economics education', 'المحاسبة', 'التمويل', 'التسويق', 'إدارة الأعمال', 'كلية التجارة', 'تعليم الاقتصاد'],
+    skipOnLaborOnly: true,
+  },
+  {
+    id: 'psychology',
+    labelEn: 'Psychology',
+    labelAr: 'علم النفس',
+    terms: ['psychology', 'psychological', 'علم النفس', 'النفسي'],
+  },
+  {
+    id: 'fine_arts_architecture',
+    labelEn: 'Arts / Architecture / Design',
+    labelAr: 'الفنون والعمارة والتصميم',
+    terms: ['fine arts', 'architecture', 'architectural', 'music education', 'graphic design', 'الفنون الجميلة', 'العمارة', 'الموسيقى', 'التصميم الجرافيكي', 'تعليم الفنون'],
+  },
+  {
+    id: 'agriculture',
+    labelEn: 'Agriculture',
+    labelAr: 'الزراعة',
+    terms: ['agriculture', 'agricultural', 'agronomy', 'الزراعة', 'زراعي', 'العلوم الزراعية'],
+  },
+  {
+    id: 'social_sciences_media',
+    labelEn: 'Sociology / Political Science / Media',
+    labelAr: 'علم الاجتماع والعلوم السياسية والإعلام',
+    terms: ['sociology', 'political science', 'journalism', 'media studies', 'communication studies', 'علم الاجتماع', 'العلوم السياسية', 'الصحافة', 'الإعلام'],
+  },
+];
+
+const GEOGRAPHY_CONSTRAINTS: Array<{
+  id: string;
+  labelEn: string;
+  labelAr: string;
+  terms: string[];
+}> = [
+  { id: 'andorra', labelEn: 'Andorra', labelAr: 'أندورا', terms: ['andorra', 'andorran', 'اندورا', 'أندورا'] },
+  { id: 'saudi_arabia', labelEn: 'Saudi Arabia', labelAr: 'السعودية', terms: ['saudi arabia', 'saudi', 'ksa', 'السعودية', 'المملكة العربية السعودية', 'سعودي', 'سعودية'] },
+  { id: 'egypt', labelEn: 'Egypt', labelAr: 'مصر', terms: ['egypt', 'egyptian', 'مصر', 'المصري', 'المصرية', 'مصرية'] },
+  { id: 'uae', labelEn: 'UAE', labelAr: 'الإمارات', terms: ['united arab emirates', 'uae', 'emirati', 'الإمارات', 'الامارات', 'إماراتي', 'إماراتية'] },
+  { id: 'qatar', labelEn: 'Qatar', labelAr: 'قطر', terms: ['qatar', 'qatari', 'قطر', 'قطري', 'قطرية'] },
+  { id: 'jordan', labelEn: 'Jordan', labelAr: 'الأردن', terms: ['jordan', 'jordanian', 'الأردن', 'الاردن', 'أردني', 'أردنية'] },
+  { id: 'morocco', labelEn: 'Morocco', labelAr: 'المغرب', terms: ['morocco', 'moroccan', 'المغرب', 'مغربي', 'مغربية'] },
+  { id: 'tunisia', labelEn: 'Tunisia', labelAr: 'تونس', terms: ['tunisia', 'tunisian', 'تونس', 'تونسي', 'تونسية'] },
+  { id: 'algeria', labelEn: 'Algeria', labelAr: 'الجزائر', terms: ['algeria', 'algerian', 'الجزائر', 'جزائري', 'جزائرية'] },
+  { id: 'iraq', labelEn: 'Iraq', labelAr: 'العراق', terms: ['iraq', 'iraqi', 'العراق', 'عراقي', 'عراقية'] },
+  { id: 'kuwait', labelEn: 'Kuwait', labelAr: 'الكويت', terms: ['kuwait', 'kuwaiti', 'الكويت', 'كويتي', 'كويتية'] },
+  { id: 'bahrain', labelEn: 'Bahrain', labelAr: 'البحرين', terms: ['bahrain', 'bahraini', 'البحرين', 'بحريني'] },
+  { id: 'oman', labelEn: 'Oman', labelAr: 'عُمان', terms: ['oman', 'omani', 'سلطنة عمان', 'عمان', 'عُمان', 'عماني'] },
+  { id: 'lebanon', labelEn: 'Lebanon', labelAr: 'لبنان', terms: ['lebanon', 'lebanese', 'لبنان', 'لبناني'] },
+  { id: 'palestine', labelEn: 'Palestine', labelAr: 'فلسطين', terms: ['palestine', 'palestinian', 'فلسطين', 'فلسطيني'] },
+  { id: 'sudan', labelEn: 'Sudan', labelAr: 'السودان', terms: ['sudan', 'sudanese', 'السودان', 'سوداني'] },
+  { id: 'yemen', labelEn: 'Yemen', labelAr: 'اليمن', terms: ['yemen', 'yemeni', 'اليمن', 'يمني'] },
+  { id: 'syria', labelEn: 'Syria', labelAr: 'سوريا', terms: ['syria', 'syrian', 'سوريا', 'سورية', 'سوري'] },
+  { id: 'libya', labelEn: 'Libya', labelAr: 'ليبيا', terms: ['libya', 'libyan', 'ليبيا', 'ليبي'] },
+  { id: 'turkey', labelEn: 'Turkey', labelAr: 'تركيا', terms: ['turkey', 'turkish', 'türkiye', 'تركيا', 'تركي', 'تركية'] },
+  { id: 'china', labelEn: 'China', labelAr: 'الصين', terms: ['china', 'chinese', 'الصين', 'صيني', 'صينية'] },
+  { id: 'india', labelEn: 'India', labelAr: 'الهند', terms: ['india', 'indian', 'الهند', 'هندي', 'هندية'] },
+  { id: 'japan', labelEn: 'Japan', labelAr: 'اليابان', terms: ['japan', 'japanese', 'اليابان', 'ياباني'] },
+  { id: 'south_korea', labelEn: 'South Korea', labelAr: 'كوريا الجنوبية', terms: ['south korea', 'korea', 'korean', 'كوريا الجنوبية', 'كوريا', 'كوري'] },
+  { id: 'usa', labelEn: 'United States', labelAr: 'الولايات المتحدة', terms: ['united states', 'usa', 'u.s.', 'american', 'الولايات المتحدة', 'أمريكا', 'امريكا', 'أمريكي'] },
+  { id: 'uk', labelEn: 'United Kingdom', labelAr: 'المملكة المتحدة', terms: ['united kingdom', 'britain', 'british', 'england', 'scotland', 'wales', 'المملكة المتحدة', 'بريطانيا', 'بريطاني', 'إنجلترا'] },
+  { id: 'germany', labelEn: 'Germany', labelAr: 'ألمانيا', terms: ['germany', 'german', 'ألمانيا', 'المانيا', 'ألماني'] },
+  { id: 'france', labelEn: 'France', labelAr: 'فرنسا', terms: ['france', 'french', 'فرنسا', 'فرنسي'] },
+  { id: 'spain', labelEn: 'Spain', labelAr: 'إسبانيا', terms: ['spain', 'spanish', 'إسبانيا', 'اسبانيا', 'إسباني'] },
+  { id: 'italy', labelEn: 'Italy', labelAr: 'إيطاليا', terms: ['italy', 'italian', 'إيطاليا', 'ايطاليا', 'إيطالي'] },
+  { id: 'canada', labelEn: 'Canada', labelAr: 'كندا', terms: ['canada', 'canadian', 'كندا', 'كندي'] },
+  { id: 'australia', labelEn: 'Australia', labelAr: 'أستراليا', terms: ['australia', 'australian', 'أستراليا', 'استراليا', 'أسترالي'] },
+  { id: 'brazil', labelEn: 'Brazil', labelAr: 'البرازيل', terms: ['brazil', 'brazilian', 'البرازيل', 'برازيلي'] },
+  { id: 'finland', labelEn: 'Finland', labelAr: 'فنلندا', terms: ['finland', 'finnish', 'فنلندا', 'فنلندي'] },
+  { id: 'norway', labelEn: 'Norway', labelAr: 'النرويج', terms: ['norway', 'norwegian', 'النرويج', 'نرويجي'] },
+  { id: 'sweden', labelEn: 'Sweden', labelAr: 'السويد', terms: ['sweden', 'swedish', 'السويد', 'سويدي'] },
+  { id: 'singapore', labelEn: 'Singapore', labelAr: 'سنغافورة', terms: ['singapore', 'سنغافورة'] },
+  { id: 'malaysia', labelEn: 'Malaysia', labelAr: 'ماليزيا', terms: ['malaysia', 'malaysian', 'ماليزيا', 'ماليزي'] },
+  { id: 'indonesia', labelEn: 'Indonesia', labelAr: 'إندونيسيا', terms: ['indonesia', 'indonesian', 'إندونيسيا', 'اندونيسيا', 'إندونيسي'] },
+  { id: 'pakistan', labelEn: 'Pakistan', labelAr: 'باكستان', terms: ['pakistan', 'pakistani', 'باكستان', 'باكستاني'] },
+  { id: 'iran', labelEn: 'Iran', labelAr: 'إيران', terms: ['iran', 'iranian', 'إيران', 'ايران', 'إيراني'] },
+  { id: 'russia', labelEn: 'Russia', labelAr: 'روسيا', terms: ['russia', 'russian', 'روسيا', 'روسي'] },
+  { id: 'iceland', labelEn: 'Iceland', labelAr: 'آيسلندا', terms: ['iceland', 'icelandic', 'آيسلندا', 'ايسلندا'] },
+  { id: 'luxembourg', labelEn: 'Luxembourg', labelAr: 'لوكسمبورغ', terms: ['luxembourg', 'لوكسمبورغ'] },
+  { id: 'malta', labelEn: 'Malta', labelAr: 'مالطا', terms: ['malta', 'maltese', 'مالطا'] },
+  { id: 'bhutan', labelEn: 'Bhutan', labelAr: 'بوتان', terms: ['bhutan', 'بوتان'] },
+  { id: 'nigeria', labelEn: 'Nigeria', labelAr: 'نيجيريا', terms: ['nigeria', 'nigerian', 'نيجيريا'] },
+  { id: 'south_africa', labelEn: 'South Africa', labelAr: 'جنوب أفريقيا', terms: ['south africa', 'جنوب أفريقيا', 'جنوب افريقيا'] },
+  { id: 'arab_world', labelEn: 'Arab World / MENA', labelAr: 'العالم العربي والشرق الأوسط', terms: ['arab world', 'mena', 'middle east', 'north africa', 'العالم العربي', 'الوطن العربي', 'الشرق الأوسط', 'شمال أفريقيا', 'الدول العربية'] },
+  { id: 'gulf', labelEn: 'GCC / Gulf', labelAr: 'دول الخليج', terms: ['gcc', 'gulf cooperation council', 'arabian gulf', 'الخليج العربي', 'دول الخليج', 'مجلس التعاون'] },
+  { id: 'europe', labelEn: 'Europe', labelAr: 'أوروبا', terms: ['europe', 'european', 'أوروبا', 'اوروبا', 'أوروبي'] },
+  { id: 'africa', labelEn: 'Africa', labelAr: 'أفريقيا', terms: ['africa', 'african', 'sub-saharan', 'أفريقيا', 'افريقيا', 'إفريقيا', 'أفريقي'] },
+  { id: 'latin_america', labelEn: 'Latin America', labelAr: 'أمريكا اللاتينية', terms: ['latin america', 'أمريكا اللاتينية', 'امريكا اللاتينية'] },
+  { id: 'asia', labelEn: 'Asia', labelAr: 'آسيا', terms: ['asia', 'asian', 'آسيا', 'اسيا', 'آسيوي'] },
+  { id: 'rural', labelEn: 'Rural areas', labelAr: 'المناطق الريفية', terms: ['rural', 'countryside', 'remote area', 'remote areas', 'الريفية', 'الريف', 'ريفي', 'ريفية', 'المناطق الريفية', 'الجامعات الريفية', 'النائية'] },
+  { id: 'urban', labelEn: 'Urban areas', labelAr: 'المناطق الحضرية', terms: ['urban', 'metropolitan', 'الحضرية', 'الحضر', 'حضرية'] },
+  { id: 'developing_countries', labelEn: 'Developing countries', labelAr: 'الدول النامية', terms: ['developing countries', 'developing nations', 'global south', 'low-income countries', 'الدول النامية', 'البلدان النامية'] },
+];
+
+const TECH_METHOD_CONSTRAINTS: Array<{
+  id: string;
+  labelEn: string;
+  labelAr: string;
+  terms: string[];
+  studyTypeMatch?: StudyType[];
+}> = [
+  {
+    id: 'quantum',
+    labelEn: 'Quantum computing / Quantum AI',
+    labelAr: 'الذكاء الاصطناعي الكمي / الحوسبة الكمية',
+    terms: ['quantum', 'quantum ai', 'quantum computing', 'quantum machine learning', 'qubit', 'qubits', 'كمي', 'كمية', 'الكمي', 'الكمية', 'الذكاء الاصطناعي الكمي', 'الحوسبة الكمية', 'تعلم الآلة الكمي'],
+  },
+  {
+    id: 'blockchain',
+    labelEn: 'Blockchain',
+    labelAr: 'البلوكشين وسلاسل الكتل',
+    terms: ['blockchain', 'distributed ledger', 'web3', 'البلوكشين', 'بلوكشين', 'سلاسل الكتل'],
+  },
+  {
+    id: 'vr_ar_metaverse',
+    labelEn: 'VR / AR / Metaverse',
+    labelAr: 'الواقع الافتراضي والمعزز والميتافيرس',
+    terms: ['virtual reality', 'augmented reality', 'mixed reality', 'metaverse', 'extended reality', 'الواقع الافتراضي', 'الواقع المعزز', 'الواقع المختلط', 'الميتافيرس'],
+  },
+  {
+    id: 'iot',
+    labelEn: 'Internet of Things (IoT)',
+    labelAr: 'إنترنت الأشياء',
+    terms: ['internet of things', 'iot', 'إنترنت الأشياء', 'انترنت الاشياء'],
+  },
+  {
+    id: 'robotics',
+    labelEn: 'Robotics',
+    labelAr: 'الروبوتات',
+    terms: ['robotics', 'social robot', 'educational robot', 'humanoid robot', 'الروبوتات', 'روبوت', 'روبوتات'],
+  },
+  {
+    id: 'arabic_nlp',
+    labelEn: 'Arabic NLP',
+    labelAr: 'معالجة اللغة العربية',
+    terms: ['arabic nlp', 'arabic natural language', 'arabic language processing', 'معالجة اللغة العربية', 'المعالجة الآلية للغة العربية'],
+  },
+  {
+    id: 'federated_edge',
+    labelEn: 'Federated / Edge AI',
+    labelAr: 'التعلم الفيدرالي / الحوسبة الطرفية',
+    terms: ['federated learning', 'edge ai', 'edge computing', 'التعلم الفيدرالي', 'الحوسبة الطرفية'],
+  },
+  {
+    id: 'gamification',
+    labelEn: 'Gamification / Serious Games',
+    labelAr: 'التلعيب / الألعاب التعليمية',
+    terms: ['gamification', 'gamified', 'serious game', 'serious games', 'التلعيب', 'الألعاب التعليمية', 'الألعاب الجادة'],
+  },
+  {
+    id: 'voice_speech',
+    labelEn: 'Speech / Voice AI',
+    labelAr: 'التعرف على الصوت والمساعدات الصوتية',
+    terms: ['speech recognition', 'voice assistant', 'voice ai', 'text-to-speech', 'التعرف على الصوت', 'المساعدات الصوتية'],
+  },
+  {
+    id: 'multimodal',
+    labelEn: 'Multimodal AI',
+    labelAr: 'الذكاء الاصطناعي متعدد الوسائط',
+    terms: ['multimodal', 'multi-modal', 'متعدد الوسائط'],
+  },
+  {
+    id: 'method_rct',
+    labelEn: 'Randomized controlled trial (RCT)',
+    labelAr: 'تجربة عشوائية مضبوطة',
+    terms: ['randomized controlled trial', 'randomised controlled trial', 'rct', 'تجربة عشوائية', 'تجارب عشوائية'],
+    studyTypeMatch: ['empirical'],
+  },
+  {
+    id: 'method_meta_analysis',
+    labelEn: 'Meta-analysis',
+    labelAr: 'تحليل بعدي / تلوي',
+    terms: ['meta-analysis', 'meta analysis', 'meta-analytic', 'تحليل بعدي', 'تحليل تلوي'],
+    studyTypeMatch: ['literature_review'],
+  },
+  {
+    id: 'method_systematic_review',
+    labelEn: 'Systematic review',
+    labelAr: 'مراجعة منهجية',
+    terms: ['systematic review', 'scoping review', 'مراجعة منهجية', 'مراجعة استطلاعية'],
+    studyTypeMatch: ['literature_review'],
+  },
+  {
+    id: 'method_longitudinal',
+    labelEn: 'Longitudinal study',
+    labelAr: 'دراسة طولية',
+    terms: ['longitudinal', 'طولية', 'دراسة طولية'],
+  },
+  {
+    id: 'method_qualitative',
+    labelEn: 'Qualitative methodology',
+    labelAr: 'منهج نوعي',
+    terms: ['qualitative study', 'qualitative research', 'ethnographic', 'دراسة نوعية', 'منهج نوعي', 'بحث نوعي'],
+    studyTypeMatch: ['descriptive_qualitative'],
+  },
+  {
+    id: 'method_comparative',
+    labelEn: 'Cross-cultural / Comparative',
+    labelAr: 'دراسة مقارنة / عبر ثقافية',
+    terms: ['cross-cultural', 'comparative study', 'international comparison', 'دراسة مقارنة', 'عبر ثقافية'],
+  },
+];
+
+export function analyzeQueryConstraints(rawQuery: string, scope = 'all'): QueryProfile {
+  const lower = (rawQuery || '').toLowerCase();
+  const arNorm = normalizeArabicLoose(rawQuery || '');
+  const domain = detectResearchDomain(rawQuery || '', scope);
+
+  const coreTopic: string[] = [];
+  if (/(artificial intelligence|\bai\b|generative ai|genai|chatgpt|llm|llms|machine learning|ذكاء|اصطناعي|تعلم آلي|توليدي)/i.test(rawQuery)) {
+    coreTopic.push('AI');
+  }
+  if (domain.isEducationFocus) coreTopic.push('Education');
+  if (domain.isEmploymentFocus) coreTopic.push('Employment & Labor');
+  if (domain.isHealthFocus) coreTopic.push('Health');
+  if (domain.primary === 'climate_energy') coreTopic.push('Climate & Energy');
+  if (domain.primary === 'technology' && coreTopic.length === 0) coreTopic.push('Technology');
+
+  const disciplines: ConstraintItem[] = [];
+  for (const d of DISCIPLINE_CONSTRAINTS) {
+    if (d.skipOnLaborOnly && domain.isEmploymentFocus && !domain.isEducationFocus) continue;
+    if (d.terms.some((t) => matchesTerm(lower, arNorm, t))) {
+      disciplines.push({
+        id: d.id,
+        labelEn: d.labelEn,
+        labelAr: d.labelAr,
+        terms: d.terms,
+        category: 'discipline',
+        required: true,
+      });
+    }
+  }
+
+  const geographies: ConstraintItem[] = [];
+  for (const g of GEOGRAPHY_CONSTRAINTS) {
+    if (g.terms.some((t) => matchesTerm(lower, arNorm, t))) {
+      geographies.push({
+        id: g.id,
+        labelEn: g.labelEn,
+        labelAr: g.labelAr,
+        terms: g.terms,
+        category: 'geography',
+        required: true,
+      });
+    }
+  }
+
+  const technicalMethodConstraints: ConstraintItem[] = [];
+  for (const tm of TECH_METHOD_CONSTRAINTS) {
+    if (tm.terms.some((t) => matchesTerm(lower, arNorm, t))) {
+      technicalMethodConstraints.push({
+        id: tm.id,
+        labelEn: tm.labelEn,
+        labelAr: tm.labelAr,
+        terms: tm.terms,
+        category: 'technical_method',
+        required: true,
+      });
+    }
+  }
+
+  const hasStrictConstraints =
+    disciplines.length > 0 ||
+    geographies.length > 0 ||
+    technicalMethodConstraints.length > 0;
+
+  return {
+    coreTopic,
+    disciplines,
+    targetAudience: domain.targetEducationLevel,
+    geographies,
+    technicalMethodConstraints,
+    hasStrictConstraints,
+  };
+}
+
+export function evaluateCandidateConstraints(
+  src: Pick<RelevanceCandidate, 'title' | 'snippet' | 'publisher'>,
+  profile: QueryProfile,
+  studyType?: StudyType
+): ConstraintEvaluation {
+  const allConstraints: ConstraintItem[] = [
+    ...profile.disciplines,
+    ...profile.geographies,
+    ...profile.technicalMethodConstraints,
+  ];
+  const required = allConstraints.filter((c) => c.required);
+  if (required.length === 0) {
+    return {
+      matchedIds: [],
+      missingIds: [],
+      missingLabelsEn: [],
+      missingLabelsAr: [],
+      matchedRequiredCount: 0,
+      requiredCount: 0,
+      allRequiredConstraintsMatched: true,
+      matchType: 'exact_general',
+    };
+  }
+
+  const textLower = `${src.title || ''} ${src.snippet || ''} ${src.publisher || ''}`
+    .toLowerCase()
+    .replace(/[-_]+/g, ' ');
+  const textAr = normalizeArabicLoose(textLower);
+
+  const matchedIds: string[] = [];
+  const missingIds: string[] = [];
+  const missingLabelsEn: string[] = [];
+  const missingLabelsAr: string[] = [];
+
+  for (const c of required) {
+    const textHit = c.terms.some((t) => matchesTerm(textLower, textAr, t));
+    // Methodological constraints require text evidence; only treat studyType as supporting when text confirms too
+    const matched = textHit;
+    if (matched) {
+      matchedIds.push(c.id);
+    } else {
+      missingIds.push(c.id);
+      missingLabelsEn.push(c.labelEn);
+      missingLabelsAr.push(c.labelAr);
+    }
+  }
+
+  const allRequiredConstraintsMatched = missingIds.length === 0;
+  let matchType: MatchType;
+  if (allRequiredConstraintsMatched) {
+    matchType = 'exact_constrained';
+  } else if (matchedIds.length > 0) {
+    matchType = 'broad_topic_only';
+  } else {
+    matchType = 'contextual_only';
+  }
+
+  // Keep parameter used cleanly for future strict methodological checks
+  void studyType;
+
+  return {
+    matchedIds,
+    missingIds,
+    missingLabelsEn,
+    missingLabelsAr,
+    matchedRequiredCount: matchedIds.length,
+    requiredCount: required.length,
+    allRequiredConstraintsMatched,
+    matchType,
+  };
+}
+
 export function detectResearchDomain(rawQuery: string, scope: string): DomainProfile {
   const lower = rawQuery.toLowerCase();
   const arNorm = normalizeArabicLoose(rawQuery);
@@ -637,7 +1368,7 @@ export function detectResearchDomain(rawQuery: string, scope: string): DomainPro
 
   // Determine strong classroom/education pedagogy intent vs labor/workforce intent
   const strongClassroomCue =
-    /(classroom|pedagog|curriculum|school|k-12|student|teacher|tutoring|higher education|university|literacy|فصل|مناهج|تربي|مدرس|طالب|طلاب|معلم|تدريس|التعليم العالي|جامع)/i.test(
+    /(classroom|pedagog|curriculum|school|k-12|student|teacher|tutoring|higher education|university|literacy|فصل|مناهج|تربي|مدرس|طالب|طلاب|معلم|تدريس|التعليم العالي|التعليم الجامعي|جامع)/i.test(
       rawQuery
     );
   const strongLaborCue =
@@ -668,13 +1399,17 @@ export function detectResearchDomain(rawQuery: string, scope: string): DomainPro
     primary = 'labor_economy';
   }
 
+  const isEducationFocus =
+    primary === 'education' || (primary === 'labor_economy' && strongClassroomCue);
+
   return {
     primary,
     secondary,
     isEmploymentFocus: primary === 'labor_economy' && (strongLaborCue || hasExplicitLabor),
-    isEducationFocus: primary === 'education' || (primary === 'labor_economy' && strongClassroomCue),
+    isEducationFocus,
     isHealthFocus: primary === 'health',
     activeSubtopics,
+    targetEducationLevel: isEducationFocus ? detectTargetEducationLevel(rawQuery) : 'unknown',
   };
 }
 
@@ -735,6 +1470,11 @@ export function scoreSemanticRelevance(
     }
   }
 
+  const sourceEducationLevel = detectSourceEducationLevel(src);
+  const { studyType, reason: studyTypeReason } = classifyStudyType(src);
+  const queryProfile = analyzeQueryConstraints(rawQuery, scope);
+  const constraintEval = evaluateCandidateConstraints(src, queryProfile, studyType);
+
   // --- Specialized Employment / Future-of-Work semantic scoring ---
   if (domain.isEmploymentFocus) {
     const matchedGroups: ConceptGroup[] = [];
@@ -783,13 +1523,17 @@ export function scoreSemanticRelevance(
     if (!domain.isHealthFocus && healthTitleHits.length > 0 && laborTitleHits.length === 0) {
       return {
         score: 0,
-        tier: 'contextual',
+        tier: 'excluded',
         matchedConcepts: matchedGroups.map((g) => g.id),
         matchedSubtopics,
         domainMismatch: true,
         inRequestedRange,
         isFoundationalCandidate,
         reason: 'Clinical/medical paper unrelated to employment or labor markets.',
+        sourceEducationLevel,
+        populationMatch: 'mismatch',
+        studyType,
+        studyTypeReason,
       };
     }
 
@@ -810,13 +1554,17 @@ export function scoreSemanticRelevance(
     ) {
       return {
         score: 0,
-        tier: 'contextual',
+        tier: 'excluded',
         matchedConcepts: matchedGroups.map((g) => g.id),
         matchedSubtopics,
         domainMismatch: true,
         inRequestedRange,
         isFoundationalCandidate,
         reason: 'Education/classroom-focused paper lacking direct labor-market or employment evidence.',
+        sourceEducationLevel,
+        populationMatch: 'mismatch',
+        studyType,
+        studyTypeReason,
       };
     }
 
@@ -825,13 +1573,17 @@ export function scoreSemanticRelevance(
     if (nonAiGroups.length === 0 || (!coreLaborGroupHit && !reskillingOnly)) {
       return {
         score: 0,
-        tier: 'contextual',
+        tier: 'excluded',
         matchedConcepts: matchedGroups.map((g) => g.id),
         matchedSubtopics,
         domainMismatch: false,
         inRequestedRange,
         isFoundationalCandidate,
         reason: 'Does not address employment, workforce, wages, displacement, or emerging careers.',
+        sourceEducationLevel,
+        populationMatch: 'not_specified',
+        studyType,
+        studyTypeReason,
       };
     }
 
@@ -883,7 +1635,6 @@ export function scoreSemanticRelevance(
       effectiveDateRange.explicit &&
       !effectiveDateRange.isHistorical
     ) {
-      // Pre-range papers on an explicitly dated query stay contextual/foundational, never direct recent evidence.
       tier = 'contextual';
     } else if (
       (coreLaborGroupHit && (requestedSubtopicHits >= 1 || nonAiGroups.length >= 1)) ||
@@ -894,14 +1645,17 @@ export function scoreSemanticRelevance(
       tier = 'contextual';
     }
 
-    // If a pre-2022 paper is genuinely foundational and matches direct terms without an explicit recent-only request,
-    // label it contextual unless the query itself is historical/foundational.
     if (
       !inRequestedRange &&
       !effectiveDateRange.isHistorical &&
       tier === 'direct'
     ) {
       tier = 'contextual';
+    }
+
+    // Multi-constraint guard: do not label broad labor studies as direct if required geography/method/tech constraints are missing
+    if (queryProfile.hasStrictConstraints && !constraintEval.allRequiredConstraintsMatched && tier === 'direct') {
+      tier = constraintEval.matchedRequiredCount > 0 ? 'supporting' : 'contextual';
     }
 
     return {
@@ -915,13 +1669,256 @@ export function scoreSemanticRelevance(
       reason:
         tier === 'direct'
           ? 'Directly studies core employment, displacement, inequality, or emerging-career dynamics.'
+          : queryProfile.hasStrictConstraints && !constraintEval.allRequiredConstraintsMatched
+          ? `Broad labor-market study retained as ${tier} — missing required constraints: ${constraintEval.missingLabelsEn.join(', ')}.`
           : tier === 'supporting'
           ? 'Addresses a secondary or bridging workforce aspect relevant to the question.'
           : 'Provides broader background or earlier pre-range context only.',
+      sourceEducationLevel,
+      populationMatch: tier === 'direct' ? 'exact' : 'broad',
+      studyType,
+      studyTypeReason,
+      queryProfile,
+      constraintEval,
     };
   }
 
-  // --- General / Education / Health / Technical semantic scoring ---
+  // --- Specialized Education semantic & population scoring ---
+  if (domain.isEducationFocus) {
+    const queryAsksMedicine = queryProfile.disciplines.some((d) => d.id === 'medicine');
+    const titleHasEduCue = eduTitleHits.length > 0 || EDU_QUERY_REGEX.test(titleLower);
+    // Reject clearly clinical/surgical papers unrelated to education queries
+    if (!domain.isHealthFocus && !queryAsksMedicine && healthTitleHits.length > 0 && !titleHasEduCue) {
+      return {
+        score: 0,
+        tier: 'excluded',
+        matchedConcepts: [],
+        matchedSubtopics: [],
+        domainMismatch: true,
+        inRequestedRange,
+        isFoundationalCandidate,
+        reason: 'Clinical/medical paper unrelated to education.',
+        sourceEducationLevel,
+        populationMatch: 'mismatch',
+        studyType,
+        studyTypeReason,
+      };
+    }
+
+    const queryNeedsTech =
+      /(artificial intelligence|\bai\b|generative|chatgpt|llm|adaptive|tutoring|digital|technology|ذكاء|اصطناعي|تكيفي|رقمي|تقني|تكنولوجيا)/i.test(
+        rawQuery
+      );
+    const hasEduSignal =
+      eduTitleHits.length > 0 ||
+      eduSnippetHits.length > 0 ||
+      sourceEducationLevel !== 'unknown' ||
+      EDU_QUERY_REGEX.test(combinedLower) ||
+      EDU_QUERY_REGEX.test(pubLower);
+    const hasAiSignal = matchesTerm(
+      combinedLower,
+      combinedAr,
+      'artificial intelligence'
+    ) ||
+      /\b(ai|genai|generative ai|chatgpt|llm|llms|intelligent tutoring|adaptive learning|machine learning|educational technology|edtech)\b/i.test(
+        combinedLower
+      ) ||
+      /(ذكاء اصطناعي|الذكاء الاصطناعي|تعلم آلي|توليدي|تكنولوجيا التعليم)/.test(combinedAr);
+
+    if (!hasEduSignal && literalMatches === 0) {
+      return {
+        score: 0,
+        tier: 'excluded',
+        matchedConcepts: [],
+        matchedSubtopics: [],
+        domainMismatch: true,
+        inRequestedRange,
+        isFoundationalCandidate,
+        reason: 'No education or query topic match in title or abstract.',
+        sourceEducationLevel,
+        populationMatch: 'mismatch',
+        studyType,
+        studyTypeReason,
+      };
+    }
+
+    // If the user explicitly asked about AI + education, reject papers lacking either AI or education relevance
+    if (queryNeedsTech && !hasEduSignal) {
+      return {
+        score: 0,
+        tier: 'excluded',
+        matchedConcepts: [],
+        matchedSubtopics: [],
+        domainMismatch: true,
+        inRequestedRange,
+        isFoundationalCandidate,
+        reason: 'Technology paper without educational context or student population.',
+        sourceEducationLevel,
+        populationMatch: 'mismatch',
+        studyType,
+        studyTypeReason,
+      };
+    }
+
+    if (queryTokens.length >= 3 && literalMatches < 2 && !(hasEduSignal && (!queryNeedsTech || hasAiSignal))) {
+      return {
+        score: 0,
+        tier: 'excluded',
+        matchedConcepts: [],
+        matchedSubtopics: [],
+        domainMismatch: false,
+        inRequestedRange,
+        isFoundationalCandidate,
+        reason: 'Weak single-keyword overlap rejected.',
+        sourceEducationLevel,
+        populationMatch: 'not_specified',
+        studyType,
+        studyTypeReason,
+      };
+    }
+
+    const eduVenueBonus =
+      /(higher education|computers & education|educational technology|education sciences|unesco|oecd|british journal of educational|journal of educational|learning and instruction|review of educational|التربية|التعليم العالي|تكنولوجيا التعليم)/i.test(
+        pubLower
+      )
+        ? 2.5
+        : 0;
+
+    // Determine exact population alignment against the query's target education level
+    let populationMatch: PopulationMatch = 'not_specified';
+    if (domain.targetEducationLevel === 'higher_education') {
+      if (sourceEducationLevel === 'higher_education') populationMatch = 'exact';
+      else if (sourceEducationLevel === 'k12') populationMatch = 'adjacent_k12';
+      else if (sourceEducationLevel === 'vocational') populationMatch = 'broad';
+      else populationMatch = 'not_specified';
+    } else if (domain.targetEducationLevel === 'k12') {
+      if (sourceEducationLevel === 'k12') populationMatch = 'exact';
+      else if (sourceEducationLevel === 'higher_education') populationMatch = 'adjacent_higher_ed';
+      else if (sourceEducationLevel === 'vocational') populationMatch = 'broad';
+      else populationMatch = 'not_specified';
+    } else if (sourceEducationLevel !== 'unknown') {
+      populationMatch = 'broad';
+    }
+
+    // Bonus for matching specialized constraints (discipline, geography, technical/methodological)
+    const constraintBonus = constraintEval.matchedRequiredCount * 4.5;
+
+    // Score topic match prioritizing title alignment & concept fit
+    const topicScore =
+      literalScore +
+      (hasEduSignal ? 2.5 : 0) +
+      (queryNeedsTech && hasAiSignal ? 3.0 : 0) +
+      eduVenueBonus +
+      constraintBonus +
+      (populationMatch === 'exact' ? 6.0 : populationMatch === 'broad' ? 1.5 : 0);
+
+    const coverage = queryTokens.length > 0 ? literalMatches / Math.max(1, Math.min(queryTokens.length, 5)) : 0;
+    const titleHitsCount = queryTokens.filter((tok) => {
+      const isAr = /[\u0600-\u06FF]/.test(tok);
+      const probe = isAr ? normalizeArabicLoose(tok) : tok.toLowerCase();
+      return probe.length >= 3 && (isAr ? titleAr.includes(probe) : titleLower.includes(probe));
+    }).length;
+    const titleHasTopicMatch =
+      titleHitsCount >= 1 ||
+      (eduTitleHits.length > 0 && (!queryNeedsTech || hasAiSignal));
+
+    let tier: EvidenceTier;
+    let reason: string;
+
+    if (src.sourceType === 'encyclopedia' || src.isWikipedia) {
+      tier = 'contextual';
+      reason = 'Encyclopedia background only.';
+    } else if (populationMatch === 'adjacent_k12') {
+      // Strictly preserve K-12 studies as CONTEXTUAL only for higher-education queries (never direct/supporting)
+      tier = 'contextual';
+      reason =
+        'K-12 / primary or secondary school study retained as contextual background only — NOT direct evidence for higher education.';
+    } else if (populationMatch === 'adjacent_higher_ed') {
+      tier = 'contextual';
+      reason =
+        'Higher-education study retained as contextual background only — NOT direct evidence for K-12 schools.';
+    } else if (queryProfile.hasStrictConstraints && !constraintEval.allRequiredConstraintsMatched) {
+      // CRITICAL: Never promote general AI-in-education / university studies to `direct`
+      // when required discipline, geography, or technical/methodological constraints are missing.
+      // Preserve them usefully as `supporting` (partial constraint match) or `contextual` (general background).
+      if (
+        constraintEval.matchedRequiredCount > 0 &&
+        (!queryNeedsTech || hasAiSignal) &&
+        (inRequestedRange || effectiveDateRange.isHistorical)
+      ) {
+        tier = 'supporting';
+        reason = `Partially matches query constraints (${constraintEval.matchedRequiredCount}/${constraintEval.requiredCount}) — missing: ${constraintEval.missingLabelsEn.join(', ')}.`;
+      } else {
+        tier = 'contextual';
+        reason = `General education/AI background retained as context only — missing required constraints: ${constraintEval.missingLabelsEn.join(', ')}.`;
+      }
+    } else if (domain.targetEducationLevel === 'higher_education' && populationMatch === 'not_specified') {
+      // Unknown education level cannot be promoted to direct evidence for a university-specific query
+      tier =
+        (!queryNeedsTech || hasAiSignal) && (inRequestedRange || effectiveDateRange.isHistorical)
+          ? 'supporting'
+          : 'contextual';
+      reason =
+        tier === 'supporting'
+          ? 'Relevant education study, but target population (higher education vs school) is not explicitly confirmed in metadata/abstract.'
+          : 'General education background without confirmed higher-education population or outside requested date range.';
+    } else if (
+      populationMatch === 'exact' &&
+      titleHasTopicMatch &&
+      (!queryNeedsTech || hasAiSignal) &&
+      (inRequestedRange || effectiveDateRange.isHistorical) &&
+      (queryProfile.hasStrictConstraints
+        ? constraintEval.allRequiredConstraintsMatched
+        : coverage >= 0.35 || (eduTitleHits.length > 0 && (!queryNeedsTech || hasAiSignal)))
+    ) {
+      tier = 'direct';
+      reason = queryProfile.hasStrictConstraints
+        ? 'Directly matches the topic, target education level, and all required query constraints.'
+        : 'Directly matches the topic, context, and target education level.';
+    } else if (
+      (inRequestedRange || effectiveDateRange.isHistorical) &&
+      (!queryNeedsTech || hasAiSignal) &&
+      (populationMatch === 'exact' || populationMatch === 'broad' || coverage >= 0.35)
+    ) {
+      tier = 'supporting';
+      reason = 'Supports the research topic with related educational evidence or broader population scope.';
+    } else {
+      tier = 'contextual';
+      reason = 'Provides background or pre-range historical context only.';
+    }
+
+    const matchedConcepts: string[] = [];
+    if (hasEduSignal) matchedConcepts.push('education');
+    if (queryNeedsTech && hasAiSignal) matchedConcepts.push('ai_tech');
+    if (sourceEducationLevel !== 'unknown') matchedConcepts.push(`level:${sourceEducationLevel}`);
+
+    const matchedSubtopics: string[] = [];
+    if (sourceEducationLevel === 'higher_education') matchedSubtopics.push('Higher education');
+    if (sourceEducationLevel === 'k12') matchedSubtopics.push('K-12 / School context');
+    if (sourceEducationLevel === 'vocational') matchedSubtopics.push('Vocational / Technical education');
+    for (const cId of constraintEval.matchedIds) {
+      matchedSubtopics.push(`constraint:${cId}`);
+    }
+
+    return {
+      score: Math.max(0.5, topicScore),
+      tier,
+      matchedConcepts,
+      matchedSubtopics,
+      domainMismatch: false,
+      inRequestedRange,
+      isFoundationalCandidate,
+      reason,
+      sourceEducationLevel,
+      populationMatch,
+      studyType,
+      studyTypeReason,
+      queryProfile,
+      constraintEval,
+    };
+  }
+
+  // --- General / Health / Technical semantic scoring ---
   if (queryTokens.length === 0) {
     return {
       score: 1,
@@ -932,44 +1929,60 @@ export function scoreSemanticRelevance(
       inRequestedRange,
       isFoundationalCandidate,
       reason: 'General background match.',
+      sourceEducationLevel,
+      populationMatch: 'not_specified',
+      studyType,
+      studyTypeReason,
     };
   }
 
   if (literalMatches === 0) {
     return {
       score: 0,
-      tier: 'contextual',
+      tier: 'excluded',
       matchedConcepts: [],
       matchedSubtopics: [],
       domainMismatch: false,
       inRequestedRange,
       isFoundationalCandidate,
       reason: 'No query keyword match in title or abstract.',
+      sourceEducationLevel,
+      populationMatch: 'not_specified',
+      studyType,
+      studyTypeReason,
     };
   }
 
   if (queryTokens.length >= 3 && literalMatches < 2) {
     return {
       score: 0,
-      tier: 'contextual',
+      tier: 'excluded',
       matchedConcepts: [],
       matchedSubtopics: [],
       domainMismatch: false,
       inRequestedRange,
       isFoundationalCandidate,
       reason: 'Single-keyword accidental match rejected.',
+      sourceEducationLevel,
+      populationMatch: 'not_specified',
+      studyType,
+      studyTypeReason,
     };
   }
   if (queryTokens.length >= 4 && literalScore < 2.6) {
     return {
       score: 0,
-      tier: 'contextual',
+      tier: 'excluded',
       matchedConcepts: [],
       matchedSubtopics: [],
       domainMismatch: false,
       inRequestedRange,
       isFoundationalCandidate,
       reason: 'Weak abstract-only overlap rejected.',
+      sourceEducationLevel,
+      populationMatch: 'not_specified',
+      studyType,
+      studyTypeReason,
     };
   }
 
@@ -983,6 +1996,11 @@ export function scoreSemanticRelevance(
   let tier: EvidenceTier = 'contextual';
   if (src.sourceType === 'encyclopedia' || src.isWikipedia) {
     tier = 'contextual';
+  } else if (queryProfile.hasStrictConstraints && !constraintEval.allRequiredConstraintsMatched) {
+    tier =
+      constraintEval.matchedRequiredCount > 0 && (inRequestedRange || effectiveDateRange.isHistorical)
+        ? 'supporting'
+        : 'contextual';
   } else if (coverage >= 0.5 && titleHitsCount >= 1 && (inRequestedRange || effectiveDateRange.isHistorical)) {
     tier = 'direct';
   } else if (coverage >= 0.35 && (inRequestedRange || effectiveDateRange.isHistorical)) {
@@ -992,19 +2010,27 @@ export function scoreSemanticRelevance(
   }
 
   return {
-    score: literalScore,
+    score: literalScore + constraintEval.matchedRequiredCount * 3.0,
     tier,
     matchedConcepts: [],
-    matchedSubtopics: [],
+    matchedSubtopics: constraintEval.matchedIds.map((id) => `constraint:${id}`),
     domainMismatch: false,
     inRequestedRange,
     isFoundationalCandidate,
     reason:
       tier === 'direct'
-        ? 'Directly matches the core query terms in title and abstract.'
+        ? 'Directly matches the core query terms and required constraints in title and abstract.'
+        : queryProfile.hasStrictConstraints && !constraintEval.allRequiredConstraintsMatched
+        ? `Broader topic match retained as ${tier} — missing required constraints: ${constraintEval.missingLabelsEn.join(', ')}.`
         : tier === 'supporting'
         ? 'Covers a relevant secondary dimension of the query.'
         : 'Provides background or pre-range historical context only.',
+    sourceEducationLevel,
+    populationMatch: 'not_specified',
+    studyType,
+    studyTypeReason,
+    queryProfile,
+    constraintEval,
   };
 }
 
@@ -1031,13 +2057,19 @@ export interface ClaimAlignmentSource {
   evidenceTier?: EvidenceTier;
   recency?: ResearchRecency;
   year: string;
+  studyType?: StudyType;
 }
+
+const OVERGENERALIZATION_REGEX =
+  /\b(all universities|every university|all colleges|all students|every student|universally|proves definitively|always outperforms|in all cases|across all institutions)\b|(?:جميع الجامعات|كل الجامعات|كافة الجامعات|جميع الطلاب|كل الطلاب|كافة الطلاب|جميع الطلبة|كل الطلبة|كافة الطلبة|بشكل قاطع|يثبت قطعياً|في جميع الحالات|في كافة الحالات|يتفوق دائماً)/i;
 
 /**
  * Enforces evidence-to-claim alignment:
  * - Never allow "Verified finding" / "نتيجة بحثية" with zero citations or only encyclopedia sources.
- * - Never allow "Verified finding" / "نتيجة بحثية" citing ONLY contextual sources; downgrade to Contextual background.
+ * - Never allow "Verified finding" / "نتيجة بحثية" citing ONLY contextual/excluded sources; downgrade to Contextual background.
  * - Never present pre-range older sources as recent verified findings; relabel as Foundational/Earlier study.
+ * - Never present purely theoretical frameworks as empirical findings; label accurately by study methodology.
+ * - Flag/qualify overgeneralizing claims ("all universities", "all students", "جميع الجامعات") when not backed by meta-analysis/systematic review.
  */
 export function enforceFindingEvidenceAlignment(
   finding: string,
@@ -1084,10 +2116,19 @@ export function enforceFindingEvidenceAlignment(
   const hasDirectOrSupporting = academicCited.some(
     (c) => c.src.evidenceTier === 'direct' || c.src.evidenceTier === 'supporting' || !c.src.evidenceTier
   );
-  const onlyContextual = academicCited.every((c) => c.src.evidenceTier === 'contextual');
+  const onlyContextual = academicCited.every(
+    (c) => c.src.evidenceTier === 'contextual' || c.src.evidenceTier === 'excluded'
+  );
   const onlyOlder = academicCited.every(
     (c) => c.src.recency === 'foundational' || c.src.recency === 'archive'
   );
+  const onlyTheoretical = academicCited.every(
+    (c) => c.src.studyType === 'theoretical_framework'
+  );
+  const onlyReview = academicCited.every(
+    (c) => c.src.studyType === 'literature_review'
+  );
+  const hasBroadGeneralization = OVERGENERALIZATION_REGEX.test(finding);
 
   const citeNums = Array.from(new Set(academicCited.map((c) => c.num))).sort((a, b) => a - b);
   const yearLabel = /^\d{4}$/.test(academicCited[0].src.year) ? ` (${academicCited[0].src.year})` : '';
@@ -1114,6 +2155,24 @@ export function enforceFindingEvidenceAlignment(
     const prefix = replyInArabic
       ? `${isFoundational ? 'دراسة تأسيسية' : 'دراسة سابقة'} [${citeNums.join(', ')}]${yearLabel}: `
       : `${isFoundational ? 'Foundational study' : 'Earlier study'} [${citeNums.join(', ')}]${yearLabel}: `;
+    return finding
+      .replace(hasVerifiedPrefixEn, prefix)
+      .replace(hasVerifiedPrefixAr, prefix);
+  }
+
+  if (isClaimingVerified && onlyTheoretical) {
+    const prefix = replyInArabic
+      ? `إطار نظري / مقترح [${citeNums.join(', ')}]: `
+      : `Theoretical framework [${citeNums.join(', ')}]: `;
+    return finding
+      .replace(hasVerifiedPrefixEn, prefix)
+      .replace(hasVerifiedPrefixAr, prefix);
+  }
+
+  if (isClaimingVerified && hasBroadGeneralization && !onlyReview && academicCited.length <= 2) {
+    const prefix = replyInArabic
+      ? `نتيجة محدودة النطاق [${citeNums.join(', ')}] (لا تُعمَّم على جميع المؤسسات): `
+      : `Scoped finding [${citeNums.join(', ')}] (do not generalize beyond study context): `;
     return finding
       .replace(hasVerifiedPrefixEn, prefix)
       .replace(hasVerifiedPrefixAr, prefix);

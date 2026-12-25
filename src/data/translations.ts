@@ -174,6 +174,14 @@ export interface TranslationSchema {
         direct: string;
         supporting: string;
         contextual: string;
+        excluded: string;
+      };
+      studyTypeLabels: {
+        empirical: string;
+        descriptive_qualitative: string;
+        literature_review: string;
+        theoretical_framework: string;
+        unknown: string;
       };
       recencyLabels: {
         recent: string;
@@ -181,6 +189,9 @@ export interface TranslationSchema {
         foundational: string;
       };
     uncertainMetadataLabel: string;
+    missingMetadataLabel: string;
+    doiMismatchLabel: string;
+    originalLinkLabel: string;
     metadataFieldLabels: {
       title: string;
       authors: string;
@@ -548,6 +559,14 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
         direct: 'Direct evidence',
         supporting: 'Supporting',
         contextual: 'Contextual',
+        excluded: 'Excluded',
+      },
+      studyTypeLabels: {
+        empirical: 'Empirical study',
+        descriptive_qualitative: 'Descriptive / Qualitative',
+        literature_review: 'Literature review',
+        theoretical_framework: 'Theoretical / Proposal',
+        unknown: 'Methodology unspecified',
       },
       recencyLabels: {
         recent: 'Recent',
@@ -555,6 +574,9 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
         foundational: 'Foundational',
       },
       uncertainMetadataLabel: 'Unverified conflict across providers',
+      missingMetadataLabel: 'Missing metadata',
+      doiMismatchLabel: 'DOI metadata mismatch',
+      originalLinkLabel: 'Original source',
       metadataFieldLabels: {
         title: 'title',
         authors: 'authors',
@@ -937,6 +959,14 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
         direct: 'دليل مباشر',
         supporting: 'دليل داعم',
         contextual: 'مصدر سياقي',
+        excluded: 'مستبعد',
+      },
+      studyTypeLabels: {
+        empirical: 'دراسة تجريبية',
+        descriptive_qualitative: 'وصفية / نوعية',
+        literature_review: 'مراجعة أدبية',
+        theoretical_framework: 'إطار نظري / مقترح',
+        unknown: 'منهجية غير محددة',
       },
       recencyLabels: {
         recent: 'حديث',
@@ -944,6 +974,9 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
         foundational: 'تأسيسي',
       },
       uncertainMetadataLabel: 'بيانات متعارضة بين المصادر',
+      missingMetadataLabel: 'بيانات ناقصة',
+      doiMismatchLabel: 'عدم تطابق بيانات DOI',
+      originalLinkLabel: 'رابط المصدر الأصلي',
       metadataFieldLabels: {
         title: 'العنوان',
         authors: 'المؤلفون',

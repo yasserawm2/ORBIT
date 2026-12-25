@@ -3,11 +3,15 @@ import test from 'node:test';
 import {
   computeTitleSimilarity,
   deduplicateAndReconcileSources,
+  detectMissingMetadataFields,
+  isGenericPublisherName,
   isPublicHttpUrl,
   normalizeArticleUrl,
   normalizeDoi,
   remapInlineCitations,
+  resolvePrimarySourceUrl,
   validateCitationConsistency,
+  verifyDoiMetadataMatch,
   verifySourceRecord,
   type ValidatableSource,
 } from '../server/sourceValidation.ts';
@@ -227,3 +231,77 @@ test('remaps inline citations 1-to-1 and rejects dangling or duplicate indices',
   assert.equal(invalidCheck.valid, false);
   assert.deepEqual(invalidCheck.invalidIndices, [3]);
 });
+
+test('preserves originalUrl alongside doiUrl and prefers non-API landing page', () => {
+  const fromPublisher = makeSource({
+    id: 'orig1',
+    doi: '10.1007/s44217-025-00981-x',
+    url: 'https://link.springer.com/article/10.1007/s44217-025-00981-x',
+    providers: ['DOAJ'],
+  });
+  const fromDoiOnly = makeSource({
+    id: 'orig2',
+    doi: '10.1007/s44217-025-00981-x',
+    url: 'https://doi.org/10.1007/s44217-025-00981-x',
+    providers: ['OpenAlex'],
+  });
+
+  const { unique, stats } = deduplicateAndReconcileSources([fromDoiOnly, fromPublisher]);
+  assert.equal(stats.uniqueCount, 1);
+  assert.equal(unique[0].doiUrl, 'https://doi.org/10.1007/s44217-025-00981-x');
+  assert.equal(unique[0].originalUrl, 'https://link.springer.com/article/10.1007/s44217-025-00981-x');
+  assert.equal(
+    resolvePrimarySourceUrl(unique[0]),
+    'https://link.springer.com/article/10.1007/s44217-025-00981-x'
+  );
+  assert.equal(
+    resolvePrimarySourceUrl({ url: 'https://openalex.org/W12345678', doi: '10.1007/s44217-025-00981-x' }),
+    'https://doi.org/10.1007/s44217-025-00981-x'
+  );
+});
+
+test('detects missing metadata fields and generic publisher names', () => {
+  const incomplete = makeSource({
+    authors: [],
+    publisher: 'OpenAlex',
+    year: 'N/A',
+    doi: undefined,
+    sourceType: 'peer_reviewed',
+  });
+  assert.equal(isGenericPublisherName('OpenAlex'), true);
+  assert.equal(isGenericPublisherName('Computers & Education'), false);
+  const missing = detectMissingMetadataFields(incomplete);
+  assert.ok(missing.includes('authors'));
+  assert.ok(missing.includes('publisher'));
+  assert.ok(missing.includes('year'));
+  assert.ok(missing.includes('doi'));
+});
+
+test('verifyDoiMetadataMatch verifies title, authors, and year (±1 tolerance) and flags mismatches', () => {
+  const candidate = {
+    title: 'Adaptive AI Tutoring in Undergraduate Mathematics',
+    authors: ['Alice Smith', 'Bob Jones'],
+    year: '2024',
+    publisher: 'Computers & Education',
+  };
+
+  const matchOk = verifyDoiMetadataMatch(candidate, {
+    title: 'Adaptive AI Tutoring in Undergraduate Mathematics',
+    author: undefined,
+    authors: ['A. Smith', 'Robert Jones'],
+    year: '2025', // +1 year online-first vs print tolerance
+  } as { title: string; authors: string[]; year: string });
+  assert.equal(matchOk.status, 'verified_match');
+  assert.deepEqual(matchOk.mismatchFields, []);
+
+  const mismatch = verifyDoiMetadataMatch(candidate, {
+    title: 'Deep Neural Networks for Seismic Imaging',
+    authors: ['Carlos Mendez'],
+    year: '2019',
+  });
+  assert.equal(mismatch.status, 'metadata_mismatch');
+  assert.ok(mismatch.mismatchFields.includes('title'));
+  assert.ok(mismatch.mismatchFields.includes('authors'));
+  assert.ok(mismatch.mismatchFields.includes('year'));
+});
+

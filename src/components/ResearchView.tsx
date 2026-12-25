@@ -36,6 +36,18 @@ function isSafeExternalUrl(raw?: string): raw is string {
   }
 }
 
+function getSafeDoiUrl(doi?: string, explicitDoiUrl?: string): string | null {
+  if (explicitDoiUrl && isSafeExternalUrl(explicitDoiUrl)) return explicitDoiUrl.trim();
+  if (!doi || typeof doi !== 'string') return null;
+  const cleaned = doi
+    .trim()
+    .replace(/^doi:\s*/i, '')
+    .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '');
+  if (!/^10\.\d{4,9}\/[^\s"<>]+$/i.test(cleaned)) return null;
+  const url = `https://doi.org/${cleaned}`;
+  return isSafeExternalUrl(url) ? url : null;
+}
+
 function formatDisplayUrl(raw: string): string {
   try {
     const u = new URL(raw.trim());
@@ -232,18 +244,35 @@ export function ResearchView({
       ...(brief.insufficientSourcesNotice ? [`> ${brief.insufficientSourcesNotice}`, ``] : []),
       ...(brief.sources.length > 0
         ? brief.sources.map((s, idx) => {
-            const titleLabel = isSafeExternalUrl(s.url) ? `[${s.title}](${s.url})` : s.title;
+            const safeDoiHref = getSafeDoiUrl(s.doi, s.doiUrl);
+            const safeOriginalHref = isSafeExternalUrl(s.originalUrl) ? s.originalUrl : null;
+            const primaryHref = safeOriginalHref ?? (isSafeExternalUrl(s.url) ? s.url : safeDoiHref);
+            const titleLabel = primaryHref ? `[${s.title}](${primaryHref})` : s.title;
             const authorsPart = s.authors && s.authors.length > 0 ? ` · ${s.authors.join(', ')}` : '';
             const recencyPart = s.recency ? ` · ${t.research.recencyLabels[s.recency]}` : '';
             const tierPart = s.evidenceTier ? ` · ${t.research.evidenceTierLabels[s.evidenceTier]}` : '';
-            const doiPart = s.doi ? ` · DOI: ${s.doi}` : '';
+            const studyPart =
+              s.studyType && s.studyType !== 'unknown'
+                ? ` · ${t.research.studyTypeLabels[s.studyType]}`
+                : '';
+            const doiPart = safeDoiHref && s.doi ? ` · [DOI: ${s.doi}](${safeDoiHref})` : '';
+            const originalPart =
+              safeOriginalHref && primaryHref && safeOriginalHref !== primaryHref
+                ? ` · [${t.research.originalLinkLabel}](${safeOriginalHref})`
+                : '';
             const uncertainPart =
               s.uncertainFields && s.uncertainFields.length > 0
                 ? ` · ${t.research.uncertainMetadataLabel}: ${s.uncertainFields
                     .map((f) => t.research.metadataFieldLabels[f])
                     .join(', ')}`
                 : '';
-            return `- [${idx + 1}] **${titleLabel}** — ${s.publisher} (${s.year}${recencyPart}${tierPart})${authorsPart}${doiPart}${uncertainPart}${
+            const missingPart =
+              s.missingFields && s.missingFields.length > 0
+                ? ` · ${t.research.missingMetadataLabel}: ${s.missingFields
+                    .map((f) => t.research.metadataFieldLabels[f])
+                    .join(', ')}`
+                : '';
+            return `- [${idx + 1}] **${titleLabel}** — ${s.publisher} (${s.year}${recencyPart}${tierPart}${studyPart})${authorsPart}${doiPart}${originalPart}${uncertainPart}${missingPart}${
               s.relevance ? `: ${s.relevance}` : ''
             }`;
           })
@@ -809,10 +838,19 @@ export function ResearchView({
                     <>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         {activeBrief.sources.map((src, idx) => {
-                          const validUrl = isSafeExternalUrl(src.url) ? src.url : null;
+                          const doiHref = getSafeDoiUrl(src.doi, src.doiUrl);
+                          const originalHref = isSafeExternalUrl(src.originalUrl) ? src.originalUrl : null;
+                          const validUrl =
+                            originalHref ?? (isSafeExternalUrl(src.url) ? src.url : doiHref);
                           const typeLabel = src.sourceType
                             ? t.research.sourceTypes[src.sourceType]
                             : null;
+                          const studyLabel =
+                            src.studyType && src.studyType !== 'unknown'
+                              ? t.research.studyTypeLabels[src.studyType]
+                              : null;
+                          const hasSeparateOriginal =
+                            Boolean(originalHref && doiHref && originalHref !== doiHref);
                           return (
                             <div
                               key={src.id}
@@ -858,6 +896,12 @@ export function ResearchView({
                                       <span>{typeLabel}</span>
                                     </>
                                   )}
+                                  {studyLabel && (
+                                    <>
+                                      {' · '}
+                                      <span>{studyLabel}</span>
+                                    </>
+                                  )}
                                   {src.evidenceTier && (
                                     <>
                                       {' · '}
@@ -886,10 +930,29 @@ export function ResearchView({
                                     {src.authors.join(', ')}
                                   </div>
                                 )}
+                                {(src.doiVerification === 'metadata_mismatch' ||
+                                  src.doiVerification === 'not_found') && (
+                                  <div className="text-[11px] text-[#FCA5A5]/90 leading-relaxed">
+                                    {t.research.doiMismatchLabel}
+                                    {src.doiMismatchFields && src.doiMismatchFields.length > 0
+                                      ? `: ${src.doiMismatchFields
+                                          .map((f) => t.research.metadataFieldLabels[f])
+                                          .join(', ')}`
+                                      : ''}
+                                  </div>
+                                )}
                                 {src.uncertainFields && src.uncertainFields.length > 0 && (
                                   <div className="text-[11px] text-[#C4B5FD]/90 leading-relaxed">
                                     {t.research.uncertainMetadataLabel}:{' '}
                                     {src.uncertainFields
+                                      .map((f) => t.research.metadataFieldLabels[f])
+                                      .join(', ')}
+                                  </div>
+                                )}
+                                {src.missingFields && src.missingFields.length > 0 && (
+                                  <div className="text-[11px] text-[#9BAAC4]/85 leading-relaxed">
+                                    {t.research.missingMetadataLabel}:{' '}
+                                    {src.missingFields
                                       .map((f) => t.research.metadataFieldLabels[f])
                                       .join(', ')}
                                   </div>
@@ -903,18 +966,45 @@ export function ResearchView({
                                   </p>
                                 )}
                               </div>
-                              {validUrl && (
-                                <a
-                                  href={validUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="text-[11px] font-medium text-[#93C5FD] hover:text-[#BFDBFE] inline-flex items-center gap-1.5 self-start pt-1 transition-colors max-w-full"
-                                >
-                                  <span dir="ltr" className="truncate font-mono text-[#7BA4DB]">
-                                    {src.doi ? `DOI: ${src.doi}` : formatDisplayUrl(validUrl)}
-                                  </span>
-                                  <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
-                                </a>
+                              {(validUrl || doiHref) && (
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1">
+                                  {doiHref && src.doi ? (
+                                    <a
+                                      href={doiHref}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-[11px] font-medium text-[#93C5FD] hover:text-[#BFDBFE] inline-flex items-center gap-1.5 transition-colors max-w-full"
+                                    >
+                                      <span dir="ltr" className="truncate font-mono text-[#7BA4DB]">
+                                        DOI: {src.doi}
+                                      </span>
+                                      <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                    </a>
+                                  ) : validUrl ? (
+                                    <a
+                                      href={validUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-[11px] font-medium text-[#93C5FD] hover:text-[#BFDBFE] inline-flex items-center gap-1.5 transition-colors max-w-full"
+                                    >
+                                      <span dir="ltr" className="truncate font-mono text-[#7BA4DB]">
+                                        {formatDisplayUrl(validUrl)}
+                                      </span>
+                                      <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                    </a>
+                                  ) : null}
+                                  {hasSeparateOriginal && originalHref && (
+                                    <a
+                                      href={originalHref}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-[11px] font-medium text-[#93C5FD] hover:text-[#BFDBFE] inline-flex items-center gap-1 transition-colors"
+                                    >
+                                      <span>{t.research.originalLinkLabel}</span>
+                                      <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                    </a>
+                                  )}
+                                </div>
                               )}
                             </div>
                           );

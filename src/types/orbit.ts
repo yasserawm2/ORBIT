@@ -52,7 +52,31 @@ export type ResearchSourceType =
   | 'web';
 
 export type ResearchRecency = 'recent' | 'archive' | 'foundational';
-export type ResearchEvidenceTier = 'direct' | 'supporting' | 'contextual';
+export type ResearchEvidenceTier = 'direct' | 'supporting' | 'contextual' | 'excluded';
+export type ResearchStudyType =
+  | 'empirical'
+  | 'descriptive_qualitative'
+  | 'literature_review'
+  | 'theoretical_framework'
+  | 'unknown';
+export type ResearchEducationLevel =
+  | 'higher_education'
+  | 'k12'
+  | 'vocational'
+  | 'general_education'
+  | 'unknown';
+export type ResearchPopulationMatch =
+  | 'exact'
+  | 'broad'
+  | 'adjacent_k12'
+  | 'adjacent_higher_ed'
+  | 'mismatch'
+  | 'not_specified';
+export type ResearchDoiVerification =
+  | 'verified_match'
+  | 'metadata_mismatch'
+  | 'not_found'
+  | 'unavailable';
 export type ResearchMetadataField = 'title' | 'authors' | 'publisher' | 'year' | 'doi';
 
 export interface ResearchSource {
@@ -62,13 +86,24 @@ export interface ResearchSource {
   year: string;
   relevance: string;
   url?: string;
+  originalUrl?: string;
+  doiUrl?: string;
   authors?: string[];
   doi?: string;
   sourceType?: ResearchSourceType;
   recency?: ResearchRecency;
   evidenceTier?: ResearchEvidenceTier;
+  studyType?: ResearchStudyType;
+  studyTypeReason?: string;
+  sourceEducationLevel?: ResearchEducationLevel;
+  populationMatch?: ResearchPopulationMatch;
+  contextNote?: string;
   matchedSubtopics?: string[];
   uncertainFields?: ResearchMetadataField[];
+  missingFields?: ResearchMetadataField[];
+  doiVerification?: ResearchDoiVerification;
+  doiMismatchFields?: ResearchMetadataField[];
+  isGenericPublisher?: boolean;
   verified?: boolean;
 }
 

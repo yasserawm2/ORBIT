@@ -9,12 +9,20 @@ export type ResearchRecency = 'recent' | 'archive' | 'foundational';
 
 export type UncertainMetadataField = 'title' | 'authors' | 'publisher' | 'year' | 'doi';
 
+export type DoiVerificationStatus =
+  | 'verified_match'
+  | 'metadata_mismatch'
+  | 'not_found'
+  | 'unavailable';
+
 export interface ValidatableSource {
   id: string;
   title: string;
   publisher: string;
   year: string;
   url: string;
+  originalUrl?: string;
+  doiUrl?: string;
   snippet: string;
   authors?: string[];
   doi?: string;
@@ -25,6 +33,19 @@ export interface ValidatableSource {
   isWikipedia?: boolean;
   providers?: string[];
   uncertainFields?: UncertainMetadataField[];
+  missingFields?: UncertainMetadataField[];
+  doiVerification?: DoiVerificationStatus;
+  doiMismatchFields?: UncertainMetadataField[];
+  isGenericPublisher?: boolean;
+  providerRawType?: string;
+  educationLevels?: string[];
+}
+
+export interface CrossrefWorkMetadata {
+  title?: string;
+  authors?: string[];
+  year?: string;
+  containerTitle?: string;
 }
 
 export interface DeduplicationStats {
@@ -59,9 +80,40 @@ const GENERIC_PUBLISHERS = new Set([
   'europe pmc',
   'eric',
   'eric (u.s. dept. of education)',
+  'eric u s dept of education',
   'web article',
   'online submission',
 ]);
+
+export function buildDoiUrl(doi?: string): string | undefined {
+  const normalized = normalizeDoi(doi);
+  return normalized ? `https://doi.org/${normalized}` : undefined;
+}
+
+export function isGenericPublisherName(publisher?: string): boolean {
+  const norm = normalizeTitleSafe(publisher || '');
+  return !norm || GENERIC_PUBLISHERS.has(norm);
+}
+
+export function isApiRecordUrl(raw?: string): boolean {
+  if (!raw) return false;
+  return /^https?:\/\/(?:api\.)?openalex\.org\/W\d+\/?$/i.test(raw.trim());
+}
+
+export function resolvePrimarySourceUrl(src: {
+  url?: string;
+  originalUrl?: string;
+  doi?: string;
+  doiUrl?: string;
+}): string | undefined {
+  if (src.originalUrl && isPublicHttpUrl(src.originalUrl) && !isApiRecordUrl(src.originalUrl)) {
+    return src.originalUrl.trim();
+  }
+  if (src.url && isPublicHttpUrl(src.url) && !isApiRecordUrl(src.url)) {
+    return src.url.trim();
+  }
+  return buildDoiUrl(src.doi) ?? (src.doiUrl && isPublicHttpUrl(src.doiUrl) ? src.doiUrl.trim() : undefined);
+}
 
 export function normalizeDoi(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
@@ -213,6 +265,16 @@ export function isValidPubYear(yearStr: string): boolean {
   return y >= 1950 && y <= new Date().getFullYear() + 1;
 }
 
+export function detectMissingMetadataFields(src: ValidatableSource): UncertainMetadataField[] {
+  const missing: UncertainMetadataField[] = [];
+  if (!src.title || src.title.trim().length < 6) missing.push('title');
+  if (!Array.isArray(src.authors) || src.authors.length === 0) missing.push('authors');
+  if (!src.year || src.year === 'N/A' || !isValidPubYear(src.year)) missing.push('year');
+  if (isGenericPublisherName(src.publisher)) missing.push('publisher');
+  if (!src.doi && src.sourceType === 'peer_reviewed') missing.push('doi');
+  return missing;
+}
+
 export function verifySourceRecord<T extends ValidatableSource>(src: T): boolean {
   const title = (src.title || '').trim();
   if (title.length < 6) return false;
@@ -316,6 +378,49 @@ function publishersConflict(a: string, b: string): boolean {
   return computeTitleSimilarity(normA, normB) < 0.5;
 }
 
+/**
+ * Verifies whether DOI registry metadata (e.g. from Crossref) actually matches
+ * the retrieved source's title, authors, and publication year (tolerance ±1 year
+ * for online-first vs issue year).
+ */
+export function verifyDoiMetadataMatch(
+  candidate: Pick<ValidatableSource, 'title' | 'authors' | 'year' | 'publisher'>,
+  registry: CrossrefWorkMetadata
+): { status: 'verified_match' | 'metadata_mismatch'; mismatchFields: UncertainMetadataField[] } {
+  const mismatchFields: UncertainMetadataField[] = [];
+
+  if (registry.title && candidate.title) {
+    const sim = computeTitleSimilarity(candidate.title, registry.title);
+    if (sim < 0.72) {
+      mismatchFields.push('title');
+    }
+  }
+
+  if (registry.authors && registry.authors.length > 0 && candidate.authors && candidate.authors.length > 0) {
+    if (authorsConflict(candidate.authors, registry.authors)) {
+      mismatchFields.push('authors');
+    }
+  }
+
+  if (
+    registry.year &&
+    isValidPubYear(registry.year) &&
+    candidate.year &&
+    candidate.year !== 'N/A' &&
+    isValidPubYear(candidate.year)
+  ) {
+    const diff = Math.abs(Number(candidate.year) - Number(registry.year));
+    if (diff > 1) {
+      mismatchFields.push('year');
+    }
+  }
+
+  return {
+    status: mismatchFields.length === 0 ? 'verified_match' : 'metadata_mismatch',
+    mismatchFields,
+  };
+}
+
 function addUncertain(target: ValidatableSource, field: UncertainMetadataField): void {
   if (!target.uncertainFields) {
     target.uncertainFields = [field];
@@ -331,7 +436,17 @@ function sourceQualityRank(src: ValidatableSource): number {
   if (src.snippet && src.snippet.length > 40) rank += 2;
   if (src.year !== 'N/A') rank += 1;
   if (src.url.startsWith('https://')) rank += 1;
+  if (src.originalUrl && isPublicHttpUrl(src.originalUrl) && !isDoiHost(safeHostname(src.originalUrl))) {
+    rank += 1;
+  }
   return rank;
+}
+
+function pickPreferredOriginalUrl(a?: string, b?: string): string | undefined {
+  const candidates = [a, b].filter(
+    (u): u is string => Boolean(u && isPublicHttpUrl(u) && !isDoiHost(safeHostname(u)) && !isApiRecordUrl(u))
+  );
+  return candidates[0];
 }
 
 export function reconcileDuplicateMetadata<T extends ValidatableSource>(
@@ -352,14 +467,27 @@ export function reconcileDuplicateMetadata<T extends ValidatableSource>(
         };
   const secondary = sourceQualityRank(incoming) > sourceQualityRank(primary) ? primary : incoming;
 
+  const preservedOriginal = pickPreferredOriginalUrl(
+    base.originalUrl ?? base.url,
+    secondary.originalUrl ?? secondary.url
+  );
+  if (preservedOriginal) {
+    base.originalUrl = preservedOriginal;
+  }
+
   // Merge missing complementary fields without discarding valid data
   if (!base.doi && secondary.doi && DOI_REGEX.test(secondary.doi)) {
     base.doi = secondary.doi;
+    base.doiUrl = `https://doi.org/${secondary.doi}`;
     if (base.url && !isDoiHost(new URL(base.url).hostname)) {
       base.url = `https://doi.org/${secondary.doi}`;
     }
   } else if (base.doi && secondary.doi && base.doi.toLowerCase() !== secondary.doi.toLowerCase()) {
     addUncertain(base, 'doi');
+  }
+
+  if (base.doi && !base.doiUrl) {
+    base.doiUrl = buildDoiUrl(base.doi);
   }
 
   if ((!base.authors || base.authors.length === 0) && secondary.authors && secondary.authors.length > 0) {
@@ -395,6 +523,26 @@ export function reconcileDuplicateMetadata<T extends ValidatableSource>(
 
   if ((!base.snippet || base.snippet.length < 40) && secondary.snippet && secondary.snippet.length >= 40) {
     base.snippet = secondary.snippet;
+  } else if (secondary.snippet && base.snippet && secondary.snippet.length > base.snippet.length + 120) {
+    base.snippet = secondary.snippet;
+  }
+
+  if (secondary.educationLevels && secondary.educationLevels.length > 0) {
+    base.educationLevels = Array.from(
+      new Set([...(base.educationLevels || []), ...secondary.educationLevels])
+    );
+  }
+
+  if (!base.providerRawType && secondary.providerRawType) {
+    base.providerRawType = secondary.providerRawType;
+  }
+
+  base.isGenericPublisher = isGenericPublisherName(base.publisher);
+  const missing = detectMissingMetadataFields(base);
+  if (missing.length > 0) {
+    base.missingFields = missing;
+  } else {
+    delete base.missingFields;
   }
 
   if (base.uncertainFields && base.uncertainFields.length === 0) {
@@ -414,16 +562,28 @@ export function deduplicateAndReconcileSources<T extends ValidatableSource>(
   let invalidCount = 0;
 
   for (const item of rawItems) {
-    const normalizedDoi = item.doi ? normalizeDoi(item.doi) : normalizeDoi(isDoiHost(safeHostname(item.url)) ? item.url : undefined);
+    const normalizedDoi = item.doi
+      ? normalizeDoi(item.doi)
+      : normalizeDoi(isDoiHost(safeHostname(item.url)) ? item.url : undefined);
+    const doiUrl = buildDoiUrl(normalizedDoi);
+    const originalUrl = pickPreferredOriginalUrl(item.originalUrl, item.url);
     const candidate: T = {
       ...item,
       doi: normalizedDoi,
-      url: normalizedDoi ? `https://doi.org/${normalizedDoi}` : item.url.trim(),
+      doiUrl,
+      originalUrl,
+      url: doiUrl ?? item.url.trim(),
+      isGenericPublisher: isGenericPublisherName(item.publisher),
     };
 
     if (!verifySourceRecord(candidate)) {
       invalidCount += 1;
       continue;
+    }
+
+    const missing = detectMissingMetadataFields(candidate);
+    if (missing.length > 0) {
+      candidate.missingFields = missing;
     }
 
     const candDoiKey = candidate.doi ? candidate.doi.toLowerCase() : null;

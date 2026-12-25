@@ -6,26 +6,39 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
+  buildDoiUrl,
   deduplicateAndReconcileSources,
   DOI_REGEX,
+  isApiRecordUrl,
+  isGenericPublisherName,
   isPublicHttpUrl,
   isValidPubYear,
   normalizeDoi,
   remapInlineCitations,
+  resolvePrimarySourceUrl,
   validateCitationConsistency,
+  verifyDoiMetadataMatch,
   verifySourceRecord,
+  type CrossrefWorkMetadata,
+  type DoiVerificationStatus,
   type ResearchRecency,
   type ResearchSourceType,
   type UncertainMetadataField,
 } from './server/sourceValidation.ts';
 import {
+  analyzeQueryConstraints,
   classifyEvidenceAlignedRecency,
   detectResearchDomain,
   enforceFindingEvidenceAlignment,
   parseRequestedDateRange,
   scoreSemanticRelevance,
   type DateRangeSpec,
+  type EducationLevel,
   type EvidenceTier,
+  type MatchType,
+  type PopulationMatch,
+  type QueryProfile,
+  type StudyType,
 } from './server/sourceRelevance.ts';
 import {
   buildChatSdkOptions,
@@ -464,6 +477,8 @@ interface VerifiedSource {
   publisher: string;
   year: string;
   url: string;
+  originalUrl?: string;
+  doiUrl?: string;
   snippet: string;
   authors?: string[];
   doi?: string;
@@ -476,6 +491,19 @@ interface VerifiedSource {
   isWikipedia?: boolean;
   providers?: string[];
   uncertainFields?: UncertainMetadataField[];
+  missingFields?: UncertainMetadataField[];
+  doiVerification?: DoiVerificationStatus;
+  doiMismatchFields?: UncertainMetadataField[];
+  isGenericPublisher?: boolean;
+  providerRawType?: string;
+  educationLevels?: string[];
+  studyType?: StudyType;
+  studyTypeReason?: string;
+  sourceEducationLevel?: EducationLevel;
+  populationMatch?: PopulationMatch;
+  contextNote?: string;
+  matchType?: MatchType;
+  missingConstraints?: string[];
 }
 
 function isHistoricalOrFoundationalQuery(rawQuery: string): boolean {
@@ -569,12 +597,12 @@ function decodeOpenAlexAbstract(inv: unknown): string {
   for (const [token, positions] of Object.entries(inv as Record<string, unknown>)) {
     if (!Array.isArray(positions)) continue;
     for (const pos of positions) {
-      if (typeof pos === 'number' && pos >= 0 && pos < 160) {
+      if (typeof pos === 'number' && pos >= 0 && pos < 260) {
         words[pos] = token;
       }
     }
   }
-  return words.filter(Boolean).join(' ').slice(0, 320);
+  return words.filter(Boolean).join(' ').slice(0, 1000);
 }
 
 const EN_SEARCH_STOPWORDS = new Set([
@@ -1183,6 +1211,7 @@ function expandAcademicQueries(rawQuery: string, replyInArabic: boolean): { prim
 
   const lower = rawQuery.toLowerCase();
   const domain = detectResearchDomain(rawQuery, 'all');
+  const queryProfile = analyzeQueryConstraints(rawQuery, 'all');
   const hasEdu = domain.isEducationFocus;
   const hasLabor = domain.isEmploymentFocus;
   const hasAi = /(artificial intelligence|\bai\b|generative|chatgpt|llm|intelligent tutoring|adaptive learning|automation|ذكاء|اصطناعي|تعلم آلي|تطبيقات الذكاء|الأتمتة)/i.test(rawQuery);
@@ -1190,6 +1219,29 @@ function expandAcademicQueries(rawQuery: string, replyInArabic: boolean): { prim
   const hasHealth = /(health|medical|clinical|patient|disease|therapy|صحة|طبي|سريري|علاج|مرض)/i.test(rawQuery);
   const hasClimate = /(climate|renewable|solar|energy|sustainability|carbon|مناخ|طاقة|متجدد|استدامة|شمسية)/i.test(rawQuery);
   const hasEcon = /(econom|market|productivity|policy|enterprise|اقتصاد|سوق|إنتاجية|سياسة|شركات)/i.test(rawQuery);
+
+  // Build concise English constraint terms so Arabic multi-constraint queries search for the exact intersection first
+  const constraintTermsEn = [
+    ...queryProfile.technicalMethodConstraints.map((c) => c.terms[0]),
+    ...queryProfile.disciplines.map((c) => c.terms[0]),
+    ...queryProfile.geographies.map((c) => c.terms[0]),
+  ].filter(Boolean);
+
+  if (queryProfile.hasStrictConstraints && constraintTermsEn.length > 0 && replyInArabic) {
+    const coreEn = [
+      hasAi ? 'artificial intelligence' : '',
+      hasEdu
+        ? domain.targetEducationLevel === 'higher_education'
+          ? 'higher education'
+          : domain.targetEducationLevel === 'k12'
+          ? 'K-12 school'
+          : 'education'
+        : hasLabor
+        ? 'employment labor market'
+        : '',
+    ].filter(Boolean);
+    pushUnique(englishBridge, [...coreEn, ...constraintTermsEn].join(' '));
+  }
 
   if (hasLabor) {
     if (replyInArabic) {
@@ -1204,25 +1256,57 @@ function expandAcademicQueries(rawQuery: string, replyInArabic: boolean): { prim
       pushUnique(englishBridge, hasAi ? 'artificial intelligence employment labor market' : 'employment labor market workforce');
     }
   } else if (hasAi && hasEdu) {
+    const isHigherEd = domain.targetEducationLevel === 'higher_education';
+    const isK12 = domain.targetEducationLevel === 'k12';
     if (replyInArabic) {
-      pushUnique(secondary, 'الذكاء الاصطناعي التعليم');
-      pushUnique(secondary, 'تطبيقات الذكاء الاصطناعي التعليم العالي');
-      pushUnique(secondary, 'الذكاء الاصطناعي التربية والتعليم');
-      pushUnique(englishBridge, 'artificial intelligence education classroom learning');
-      pushUnique(englishBridge, 'AI adaptive learning traditional instruction UNESCO OECD');
+      if (isHigherEd) {
+        pushUnique(secondary, 'الذكاء الاصطناعي التعليم الجامعي');
+        pushUnique(secondary, 'تطبيقات الذكاء الاصطناعي التعليم العالي طلاب الجامعات');
+        pushUnique(englishBridge, 'artificial intelligence higher education university students');
+        pushUnique(englishBridge, 'generative AI higher education undergraduate learning outcomes');
+      } else if (isK12) {
+        pushUnique(secondary, 'الذكاء الاصطناعي المدارس الابتدائية الثانوية');
+        pushUnique(englishBridge, 'artificial intelligence K-12 primary secondary school');
+        pushUnique(englishBridge, 'AI adaptive learning elementary secondary classroom');
+      } else {
+        pushUnique(secondary, 'الذكاء الاصطناعي التعليم');
+        pushUnique(secondary, 'تطبيقات الذكاء الاصطناعي التعليم العالي');
+        pushUnique(secondary, 'الذكاء الاصطناعي التربية والتعليم');
+        pushUnique(englishBridge, 'artificial intelligence education classroom learning');
+        pushUnique(englishBridge, 'AI adaptive learning traditional instruction UNESCO OECD');
+      }
     } else {
-      pushUnique(secondary, 'artificial intelligence education learning outcomes');
-      pushUnique(secondary, 'intelligent tutoring adaptive learning traditional classroom');
-      pushUnique(secondary, 'artificial intelligence education UNESCO OECD');
-      pushUnique(englishBridge, 'artificial intelligence education classroom');
+      if (isHigherEd) {
+        pushUnique(secondary, 'artificial intelligence higher education university students');
+        pushUnique(secondary, 'generative AI undergraduate learning outcomes higher education');
+        pushUnique(secondary, 'AI higher education UNESCO OECD');
+        pushUnique(englishBridge, 'artificial intelligence higher education university');
+      } else if (isK12) {
+        pushUnique(secondary, 'artificial intelligence K-12 elementary secondary school');
+        pushUnique(secondary, 'AI adaptive learning primary secondary classroom');
+        pushUnique(englishBridge, 'artificial intelligence K-12 school classroom');
+      } else {
+        pushUnique(secondary, 'artificial intelligence education learning outcomes');
+        pushUnique(secondary, 'intelligent tutoring adaptive learning traditional classroom');
+        pushUnique(secondary, 'artificial intelligence education UNESCO OECD');
+        pushUnique(englishBridge, 'artificial intelligence education classroom');
+      }
     }
   } else if (hasEdu) {
+    const isHigherEd = domain.targetEducationLevel === 'higher_education';
     if (replyInArabic) {
-      pushUnique(secondary, 'التعليم والتعلم المناهج');
-      pushUnique(englishBridge, hasTraditional ? 'traditional classroom instruction learning outcomes' : 'education pedagogy learning outcomes UNESCO OECD');
+      pushUnique(secondary, isHigherEd ? 'التعليم الجامعي التعليم العالي المناهج' : 'التعليم والتعلم المناهج');
+      pushUnique(
+        englishBridge,
+        isHigherEd
+          ? 'higher education university pedagogy learning outcomes'
+          : hasTraditional
+          ? 'traditional classroom instruction learning outcomes'
+          : 'education pedagogy learning outcomes UNESCO OECD'
+      );
     } else {
-      pushUnique(secondary, 'pedagogy classroom instruction empirical study');
-      pushUnique(secondary, 'education learning outcomes UNESCO OECD');
+      pushUnique(secondary, isHigherEd ? 'higher education university empirical study' : 'pedagogy classroom instruction empirical study');
+      pushUnique(secondary, isHigherEd ? 'higher education learning outcomes UNESCO OECD' : 'education learning outcomes UNESCO OECD');
     }
   }
 
@@ -1317,7 +1401,13 @@ async function fetchOpenAlexProvider(query: string, limit: number): Promise<Prov
   for (const item of items) {
     const title = typeof item.title === 'string' ? stripHtmlTags(item.title) : '';
     const doi = normalizeDoi(item.doi);
-    const candidateUrl = doi ? `https://doi.org/${doi}` : item.primary_location?.landing_page_url || item.id || '';
+    const landingPage =
+      item.primary_location?.landing_page_url && !isApiRecordUrl(item.primary_location.landing_page_url)
+        ? item.primary_location.landing_page_url.trim()
+        : undefined;
+    const originalUrl = landingPage && isSafeHttpUrl(landingPage) ? landingPage : undefined;
+    const doiUrl = buildDoiUrl(doi);
+    const candidateUrl = doiUrl || originalUrl || (item.id && !isApiRecordUrl(item.id) ? item.id : '');
     if (!title || !isSafeHttpUrl(candidateUrl)) {
       invalidCount += 1;
       continue;
@@ -1331,6 +1421,7 @@ async function fetchOpenAlexProvider(query: string, limit: number): Promise<Prov
     const authors = rawAuthors.length > 4 ? [...rawAuthors.slice(0, 4), 'et al.'] : rawAuthors;
     const oaType = (item.type || '').toLowerCase();
     const srcVenueType = (item.primary_location?.source?.type || '').toLowerCase();
+    // Never treat the mere presence of a DOI as proof of peer review.
     const baseType: ResearchSourceType =
       oaType === 'preprint' || srcVenueType === 'repository'
         ? 'preprint'
@@ -1339,15 +1430,14 @@ async function fetchOpenAlexProvider(query: string, limit: number): Promise<Prov
         : srcVenueType === 'journal' ||
           srcVenueType === 'conference' ||
           srcVenueType === 'book series' ||
-          srcVenueType === 'ebook platform' ||
-          oaType === 'article' ||
-          oaType === 'review' ||
-          oaType === 'book-chapter' ||
-          oaType === 'book' ||
+          oaType === 'journal-article' ||
           oaType === 'proceedings-article' ||
-          oaType === 'conference-paper' ||
-          Boolean(doi)
+          oaType === 'conference-paper'
         ? 'peer_reviewed'
+        : oaType === 'article' || oaType === 'review' || oaType === 'book-chapter' || oaType === 'book'
+        ? isGenericPublisherName(publisher)
+          ? 'preprint'
+          : 'peer_reviewed'
         : 'web';
     const sourceType = classifyInstitution(candidateUrl, publisher, baseType);
     const yearStr = item.publication_year ? String(item.publication_year) : 'N/A';
@@ -1357,12 +1447,16 @@ async function fetchOpenAlexProvider(query: string, limit: number): Promise<Prov
       publisher,
       year: isValidPubYear(yearStr) ? yearStr : 'N/A',
       url: candidateUrl,
+      originalUrl,
+      doiUrl,
       snippet: decodeOpenAlexAbstract(item.abstract_inverted_index),
       authors: authors.length > 0 ? authors : undefined,
       doi,
       sourceType,
       verified: true,
       authorityScore: computeAuthorityScore(candidateUrl, publisher, sourceType),
+      providerRawType: oaType || srcVenueType || undefined,
+      isGenericPublisher: isGenericPublisherName(publisher),
     };
     if (verifySourceRecord(candidate)) {
       results.push(candidate);
@@ -1422,7 +1516,8 @@ async function fetchDoajProvider(query: string, limit: number): Promise<Provider
     const fulltextUrl = Array.isArray(b.link)
       ? b.link.find((l) => isSafeHttpUrl(l?.url))?.url
       : undefined;
-    const candidateUrl = doi ? `https://doi.org/${doi}` : fulltextUrl || '';
+    const doiUrl = buildDoiUrl(doi);
+    const candidateUrl = doiUrl || fulltextUrl || '';
     if (!title || !isSafeHttpUrl(candidateUrl)) {
       invalidCount += 1;
       continue;
@@ -1440,12 +1535,15 @@ async function fetchDoajProvider(query: string, limit: number): Promise<Provider
       publisher,
       year: yearStr,
       url: candidateUrl,
-      snippet: stripHtmlTags(b.abstract || '').slice(0, 320),
+      originalUrl: fulltextUrl && isSafeHttpUrl(fulltextUrl) ? fulltextUrl : undefined,
+      doiUrl,
+      snippet: stripHtmlTags(b.abstract || '').slice(0, 1000),
       authors: authors.length > 0 ? authors : undefined,
       doi,
       sourceType,
       verified: true,
       authorityScore: computeAuthorityScore(candidateUrl, publisher, sourceType) + 1,
+      isGenericPublisher: isGenericPublisherName(publisher),
     };
     if (verifySourceRecord(candidate)) {
       results.push(candidate);
@@ -1464,7 +1562,7 @@ async function fetchDoajProvider(query: string, limit: number): Promise<Provider
 async function fetchEricProvider(query: string, limit: number): Promise<ProviderFetchResult> {
   const url = `https://api.ies.ed.gov/eric/?search=${encodeURIComponent(
     query
-  )}&format=json&rows=${limit}&fields=id,title,author,publicationdateyear,source,publisher,description,url,peerreviewed,publicationtype`;
+  )}&format=json&rows=${limit}&fields=id,title,author,publicationdateyear,source,publisher,description,url,peerreviewed,publicationtype,educationlevel`;
   const resp = await fetchWithStatus(url, 5500);
   if (resp.status === 429) {
     return { provider: 'ERIC', status: 'rate_limited', items: [], invalidCount: 0 };
@@ -1485,6 +1583,7 @@ async function fetchEricProvider(query: string, limit: number): Promise<Provider
         url?: string;
         peerreviewed?: string;
         publicationtype?: string[];
+        educationlevel?: string[];
       }>;
     };
   } | null = null;
@@ -1500,18 +1599,17 @@ async function fetchEricProvider(query: string, limit: number): Promise<Provider
     const title = typeof item.title === 'string' ? stripHtmlTags(item.title) : '';
     const ericId = typeof item.id === 'string' ? item.id.trim() : '';
     const doi = normalizeDoi(item.url);
-    const rawCandidateUrl = doi
-      ? `https://doi.org/${doi}`
-      : isSafeHttpUrl(item.url)
-      ? item.url.replace(/^http:\/\//i, (m) => (/doi\.org|eric\.ed\.gov/i.test(item.url || '') ? 'https://' : m))
-      : ericId
-      ? `https://eric.ed.gov/?id=${encodeURIComponent(ericId)}`
-      : '';
-    if (!title || !isSafeHttpUrl(rawCandidateUrl)) {
+    const doiUrl = buildDoiUrl(doi);
+    const ericRecordUrl = ericId ? `https://eric.ed.gov/?id=${encodeURIComponent(ericId)}` : undefined;
+    const rawOriginalUrl =
+      isSafeHttpUrl(item.url) && !/^https?:\/\/(?:dx\.)?doi\.org\//i.test(item.url)
+        ? item.url.replace(/^http:\/\//i, (m) => (/eric\.ed\.gov/i.test(item.url || '') ? 'https://' : m))
+        : ericRecordUrl;
+    const candidateUrl = doiUrl || rawOriginalUrl || '';
+    if (!title || !isSafeHttpUrl(candidateUrl)) {
       invalidCount += 1;
       continue;
     }
-    const candidateUrl = rawCandidateUrl;
     const rawPub = (item.source || item.publisher || 'ERIC (U.S. Dept. of Education)').trim();
     const publisher = stripHtmlTags(rawPub.split('.')[0] || rawPub).slice(0, 120);
     const rawAuthors = Array.isArray(item.author)
@@ -1522,8 +1620,11 @@ async function fetchEricProvider(query: string, limit: number): Promise<Provider
     const pubTypes = Array.isArray(item.publicationtype)
       ? item.publicationtype.join(' ').toLowerCase()
       : '';
+    const eduLevels = Array.isArray(item.educationlevel)
+      ? item.educationlevel.map((e) => String(e).trim()).filter(Boolean)
+      : undefined;
     const baseType: ResearchSourceType =
-      item.peerreviewed === 'T' || pubTypes.includes('journal')
+      item.peerreviewed === 'T'
         ? 'peer_reviewed'
         : pubTypes.includes('report') || pubTypes.includes('guide') || pubTypes.includes('official')
         ? 'institution'
@@ -1535,12 +1636,17 @@ async function fetchEricProvider(query: string, limit: number): Promise<Provider
       publisher,
       year: isValidPubYear(yearStr) ? yearStr : 'N/A',
       url: candidateUrl,
-      snippet: stripHtmlTags(item.description || '').slice(0, 320),
+      originalUrl: rawOriginalUrl,
+      doiUrl,
+      snippet: stripHtmlTags(item.description || '').slice(0, 1000),
       authors: authors.length > 0 ? authors : undefined,
       doi,
       sourceType,
       verified: true,
       authorityScore: computeAuthorityScore(candidateUrl, publisher, sourceType) + (item.peerreviewed === 'T' ? 2 : 1),
+      providerRawType: pubTypes || undefined,
+      educationLevels: eduLevels && eduLevels.length > 0 ? eduLevels : undefined,
+      isGenericPublisher: isGenericPublisherName(publisher),
     };
     if (verifySourceRecord(candidate)) {
       results.push(candidate);
@@ -1590,11 +1696,14 @@ async function fetchSemanticScholarProvider(query: string, limit: number): Promi
   for (const item of items) {
     const title = typeof item.title === 'string' ? stripHtmlTags(item.title) : '';
     const doi = normalizeDoi(item.externalIds?.DOI);
-    const candidateUrl = doi
-      ? `https://doi.org/${doi}`
-      : item.externalIds?.ArXiv
-      ? `https://arxiv.org/abs/${item.externalIds.ArXiv}`
-      : item.url || '';
+    const doiUrl = buildDoiUrl(doi);
+    const originalUrl =
+      item.externalIds?.ArXiv
+        ? `https://arxiv.org/abs/${item.externalIds.ArXiv}`
+        : isSafeHttpUrl(item.url)
+        ? item.url
+        : undefined;
+    const candidateUrl = doiUrl || originalUrl || '';
     if (!title || !isSafeHttpUrl(candidateUrl)) {
       invalidCount += 1;
       continue;
@@ -1608,10 +1717,11 @@ async function fetchSemanticScholarProvider(query: string, limit: number): Promi
     const pubTypes = Array.isArray(item.publicationTypes)
       ? item.publicationTypes.join(' ').toLowerCase()
       : '';
+    // Never treat the mere presence of a DOI as proof of peer review.
     const baseType: ResearchSourceType =
-      item.externalIds?.ArXiv && !doi && !pubTypes.includes('journal')
+      item.externalIds?.ArXiv && !pubTypes.includes('journal')
         ? 'preprint'
-        : doi || pubTypes.includes('journal') || pubTypes.includes('conference') || pubTypes.includes('review')
+        : pubTypes.includes('journal') || pubTypes.includes('conference') || pubTypes.includes('review')
         ? 'peer_reviewed'
         : 'preprint';
     const sourceType = classifyInstitution(candidateUrl, publisher, baseType);
@@ -1621,12 +1731,16 @@ async function fetchSemanticScholarProvider(query: string, limit: number): Promi
       publisher,
       year: isValidPubYear(yearStr) ? yearStr : 'N/A',
       url: candidateUrl,
-      snippet: stripHtmlTags(item.abstract || '').slice(0, 320),
+      originalUrl,
+      doiUrl,
+      snippet: stripHtmlTags(item.abstract || '').slice(0, 1000),
       authors: authors.length > 0 ? authors : undefined,
       doi,
       sourceType,
       verified: true,
       authorityScore: computeAuthorityScore(candidateUrl, publisher, sourceType),
+      providerRawType: pubTypes || undefined,
+      isGenericPublisher: isGenericPublisherName(publisher),
     };
     if (verifySourceRecord(candidate)) {
       results.push(candidate);
@@ -1674,13 +1788,13 @@ async function fetchEuropePmcProvider(query: string, limit: number): Promise<Pro
     for (const item of rawList) {
       const title = typeof item.title === 'string' ? stripHtmlTags(item.title).replace(/\.$/, '') : '';
       const doi = normalizeDoi(item.doi);
-      const candidateUrl = doi
-        ? `https://doi.org/${doi}`
-        : item.pmcid
+      const doiUrl = buildDoiUrl(doi);
+      const originalUrl = item.pmcid
         ? `https://europepmc.org/article/PMC/${item.pmcid}`
         : item.pmid
         ? `https://europepmc.org/article/MED/${item.pmid}`
-        : '';
+        : undefined;
+      const candidateUrl = doiUrl || originalUrl || '';
       if (!title || !isSafeHttpUrl(candidateUrl)) {
         invalidCount += 1;
         continue;
@@ -1698,12 +1812,15 @@ async function fetchEuropePmcProvider(query: string, limit: number): Promise<Pro
         publisher,
         year: yearStr,
         url: candidateUrl,
-        snippet: stripHtmlTags(item.abstractText || '').slice(0, 320),
+        originalUrl,
+        doiUrl,
+        snippet: stripHtmlTags(item.abstractText || '').slice(0, 1000),
         authors: authors.length > 0 ? authors : undefined,
         doi,
         sourceType,
         verified: true,
         authorityScore: computeAuthorityScore(candidateUrl, publisher, sourceType) + 1,
+        isGenericPublisher: isGenericPublisherName(publisher),
       };
       if (verifySourceRecord(candidate)) {
         items.push(candidate);
@@ -1757,9 +1874,10 @@ async function fetchArxivProvider(query: string, limit: number): Promise<Provide
       publisher: 'arXiv',
       year: pubMatch?.[1] && isValidPubYear(pubMatch[1]) ? pubMatch[1] : 'N/A',
       url: rawId,
-      snippet: stripHtmlTags(summaryMatch?.[1] ?? '').slice(0, 320),
+      snippet: stripHtmlTags(summaryMatch?.[1] ?? '').slice(0, 1000),
       authors: authors.length > 0 ? authors : undefined,
       sourceType: 'preprint',
+      originalUrl: rawId,
       verified: true,
       authorityScore: computeAuthorityScore(rawId, 'arXiv', 'preprint'),
     };
@@ -1841,13 +1959,14 @@ async function fetchWorldBankProvider(
     const publisher = item.docty
       ? `World Bank (${stripHtmlTags(item.docty)})`
       : 'World Bank';
-    const abstractText = item.abstracts?.['cdata!'] ? stripHtmlTags(item.abstracts['cdata!']).slice(0, 320) : '';
+    const abstractText = item.abstracts?.['cdata!'] ? stripHtmlTags(item.abstracts['cdata!']).slice(0, 1000) : '';
     const candidate: VerifiedSource = {
       id: `src-${randomUUID()}`,
       title,
       publisher,
       year: yearStr,
       url: rawUrl,
+      originalUrl: rawUrl,
       snippet: abstractText,
       authors: authors.length > 0 ? authors : undefined,
       sourceType: 'institution',
@@ -1883,15 +2002,105 @@ async function fetchWikipediaProvider(query: string, useArabic: boolean, limit: 
   };
 }
 
+const crossrefCache = new Map<string, { status: DoiVerificationStatus; meta?: CrossrefWorkMetadata; expiresAt: number }>();
+
+async function verifySingleDoiWithCrossref(src: VerifiedSource): Promise<void> {
+  if (!src.doi) return;
+  const key = src.doi.toLowerCase();
+  const cached = crossrefCache.get(key);
+  let status: DoiVerificationStatus;
+  let meta: CrossrefWorkMetadata | undefined;
+
+  if (cached && cached.expiresAt > Date.now()) {
+    status = cached.status;
+    meta = cached.meta;
+  } else {
+    const resp = await fetchWithStatus(
+      `https://api.crossref.org/works/${encodeURIComponent(src.doi)}`,
+      3000
+    );
+    if (resp.status === 404) {
+      status = 'not_found';
+      crossrefCache.set(key, { status, expiresAt: Date.now() + 10 * 60_000 });
+    } else if (!resp.text) {
+      status = 'unavailable';
+    } else {
+      try {
+        const parsed = JSON.parse(resp.text) as {
+          message?: {
+            title?: string[];
+            author?: Array<{ given?: string; family?: string; name?: string }>;
+            published?: { 'date-parts'?: number[][] };
+            'published-print'?: { 'date-parts'?: number[][] };
+            'published-online'?: { 'date-parts'?: number[][] };
+            issued?: { 'date-parts'?: number[][] };
+            'container-title'?: string[];
+            URL?: string;
+          };
+        };
+        const msg = parsed?.message;
+        const regYear =
+          msg?.published?.['date-parts']?.[0]?.[0] ??
+          msg?.['published-print']?.['date-parts']?.[0]?.[0] ??
+          msg?.['published-online']?.['date-parts']?.[0]?.[0] ??
+          msg?.issued?.['date-parts']?.[0]?.[0];
+        meta = {
+          title: Array.isArray(msg?.title) ? stripHtmlTags(msg.title[0] || '') : undefined,
+          authors: Array.isArray(msg?.author)
+            ? msg.author
+                .map((a) => [a.given, a.family].filter(Boolean).join(' ').trim() || (a.name || '').trim())
+                .filter(Boolean)
+            : undefined,
+          year: regYear ? String(regYear) : undefined,
+          containerTitle: Array.isArray(msg?.['container-title']) ? msg['container-title'][0] : undefined,
+        };
+        if (msg?.URL && isSafeHttpUrl(msg.URL) && !src.originalUrl) {
+          src.originalUrl = msg.URL;
+        }
+        status = 'verified_match';
+        crossrefCache.set(key, { status, meta, expiresAt: Date.now() + 30 * 60_000 });
+      } catch {
+        status = 'unavailable';
+      }
+    }
+  }
+
+  if (status === 'not_found') {
+    src.doiVerification = 'not_found';
+    src.uncertainFields = Array.from(new Set([...(src.uncertainFields || []), 'doi']));
+    return;
+  }
+  if (status === 'unavailable' || !meta) {
+    src.doiVerification = 'unavailable';
+    return;
+  }
+
+  const check = verifyDoiMetadataMatch(src, meta);
+  src.doiVerification = check.status;
+  if (check.mismatchFields.length > 0) {
+    src.doiMismatchFields = check.mismatchFields;
+    src.uncertainFields = Array.from(
+      new Set([...(src.uncertainFields || []), ...check.mismatchFields])
+    );
+  }
+}
+
+async function verifySourcesDoiMetadata(sources: VerifiedSource[]): Promise<void> {
+  const withDoi = sources.filter((s) => Boolean(s.doi));
+  if (withDoi.length === 0) return;
+  await Promise.allSettled(withDoi.map((s) => verifySingleDoiWithCrossref(s)));
+}
+
 async function retrieveVerifiedSources(
   rawQuery: string,
   scope: string,
   depth: 'brief' | 'deep',
   replyInArabic: boolean
-): Promise<{ sources: VerifiedSource[]; diagnostics: SourceDiagnostics; dateRange: DateRangeSpec }> {
+): Promise<{ sources: VerifiedSource[]; diagnostics: SourceDiagnostics; dateRange: DateRangeSpec; queryProfile: QueryProfile }> {
   const academicMode = isAcademicQueryText(rawQuery, scope);
   const dateRange = parseRequestedDateRange(rawQuery);
   const domain = detectResearchDomain(rawQuery, scope);
+  const queryProfile = analyzeQueryConstraints(rawQuery, scope);
   const { primary, secondary, englishBridge } = expandAcademicQueries(rawQuery, replyInArabic);
   const allQueriesTried: string[] = [];
   const trackQuery = (q: string) => {
@@ -1930,6 +2139,7 @@ async function retrieveVerifiedSources(
     return {
       sources: [],
       dateRange,
+      queryProfile,
       diagnostics: {
         discoveredTotal: 0,
         found,
@@ -2019,6 +2229,13 @@ async function retrieveVerifiedSources(
         wave1.push(fetchEricProvider(`(${englishBridge[0]}) AND publicationdateyear:[${yStart} TO ${yEnd}]`, depth === 'deep' ? 5 : 2));
       }
       wave1.push(fetchDoajProvider(englishBridge[0], 4));
+      // When the query is strictly constrained, also probe the broader English bridge query so ORBIT
+      // can provide best-available contextual/supporting studies if zero direct constrained papers exist.
+      if (queryProfile.hasStrictConstraints && englishBridge[1]) {
+        trackQuery(englishBridge[1]);
+        wave1.push(fetchEricProvider(englishBridge[1], depth === 'deep' ? 4 : 2));
+        wave1.push(fetchDoajProvider(englishBridge[1], 3));
+      }
     }
     if (!replyInArabic && isHealthQuery) {
       wave1.push(fetchEuropePmcProvider(mainQuery, depth === 'deep' ? 5 : 2));
@@ -2107,12 +2324,42 @@ async function retrieveVerifiedSources(
       }
     }
     const sem = scoreSemanticRelevance(src, rawQuery, scope, matchTokens, dateRange);
-    if (sem.score <= 0 || sem.domainMismatch) {
+    if (sem.score <= 0 || sem.domainMismatch || sem.tier === 'excluded') {
       rejected.unrelated += 1;
       continue;
     }
     src.evidenceTier = sem.tier;
     src.matchedSubtopics = sem.matchedSubtopics.length > 0 ? sem.matchedSubtopics : undefined;
+    src.studyType = sem.studyType;
+    src.studyTypeReason = sem.studyTypeReason;
+    src.sourceEducationLevel = sem.sourceEducationLevel;
+    src.populationMatch = sem.populationMatch;
+    src.matchType = sem.constraintEval?.matchType;
+    const missingList = replyInArabic
+      ? sem.constraintEval?.missingLabelsAr
+      : sem.constraintEval?.missingLabelsEn;
+    src.missingConstraints = missingList && missingList.length > 0 ? missingList : undefined;
+    if (sem.populationMatch === 'adjacent_k12') {
+      src.contextNote = replyInArabic
+        ? 'دراسة مدرسية (ابتدائي/ثانوي) — مصدر سياقي فقط وليست دليلاً مباشراً على التعليم الجامعي.'
+        : 'K-12 / school study — contextual background only, NOT direct evidence for higher education.';
+    } else if (sem.populationMatch === 'adjacent_higher_ed') {
+      src.contextNote = replyInArabic
+        ? 'دراسة جامعية — مصدر سياقي فقط وليست دليلاً مباشراً على التعليم المدرسي.'
+        : 'Higher-education study — contextual background only, NOT direct evidence for K-12 schools.';
+    } else if (queryProfile.hasStrictConstraints && src.missingConstraints && src.missingConstraints.length > 0) {
+      src.contextNote = replyInArabic
+        ? src.evidenceTier === 'supporting'
+          ? `دراسة داعمة (مطابقة جزئية) — لا تغطي القيود المطلوبة: ${src.missingConstraints.join('، ')}.`
+          : `دراسة عامة محفوظة كسياق فقط — لا تغطي القيود المطلوبة: ${src.missingConstraints.join('، ')}.`
+        : src.evidenceTier === 'supporting'
+        ? `Supporting partial match — missing required constraints: ${src.missingConstraints.join(', ')}.`
+        : `General background retained as context only — missing required constraints: ${src.missingConstraints.join(', ')}.`;
+    } else if (domain.targetEducationLevel === 'higher_education' && sem.populationMatch === 'not_specified') {
+      src.contextNote = replyInArabic
+        ? 'المرحلة التعليمية غير مؤكدة صراحةً في بيانات الدراسة — يُعامل كمصدر داعم أو سياقي.'
+        : 'Target education level not explicitly confirmed in metadata/abstract.';
+    }
     src.recency = classifyEvidenceAlignedRecency(src.year, dateRange, sem.isFoundationalCandidate && isHistoricalQuery);
     const recencyBonus = sem.inRequestedRange ? 5.0 : isHistoricalQuery ? 2.5 : 0.5;
     candidates.push({
@@ -2148,6 +2395,9 @@ async function retrieveVerifiedSources(
     selected.push(entry.src);
   }
 
+  // Verify DOI metadata consistency (title, authors, year) against Crossref in parallel
+  await verifySourcesDoiMetadata(selected);
+
   // Exact unique-record invariant: found.total === accepted.total + rejected.total
   // where rejected.total = unrelated + lowQualityOrWiki (duplicate & invalidMetadata are pre-unique).
   rejected.total = rejected.unrelated + rejected.lowQualityOrWiki;
@@ -2156,9 +2406,20 @@ async function retrieveVerifiedSources(
   let strongAccepted = 0;
   for (const s of selected) {
     bumpBucket(accepted, s.sourceType);
+    const popAligned =
+      s.populationMatch !== 'adjacent_k12' &&
+      s.populationMatch !== 'adjacent_higher_ed' &&
+      s.populationMatch !== 'mismatch';
+    const isExactConstrained =
+      !queryProfile.hasStrictConstraints ||
+      (s.evidenceTier === 'direct' && s.matchType === 'exact_constrained');
     if (
+      popAligned &&
+      isExactConstrained &&
       (s.sourceType === 'peer_reviewed' || s.sourceType === 'institution') &&
-      (s.evidenceTier === 'direct' || s.evidenceTier === 'supporting')
+      (queryProfile.hasStrictConstraints
+        ? s.evidenceTier === 'direct'
+        : s.evidenceTier === 'direct' || s.evidenceTier === 'supporting')
     ) {
       strongAccepted += 1;
     }
@@ -2167,6 +2428,7 @@ async function retrieveVerifiedSources(
   return {
     sources: selected,
     dateRange,
+    queryProfile,
     diagnostics: {
       discoveredTotal,
       found,
@@ -2638,6 +2900,7 @@ async function startServer() {
         sources: verifiedSources,
         diagnostics: retrievalDiagnostics,
         dateRange,
+        queryProfile,
       } = await retrieveVerifiedSources(query, scope, depth, replyInArabic);
       const isHistoricalQuery = dateRange.isHistorical;
       const sourceContextBlock =
@@ -2656,55 +2919,87 @@ async function startServer() {
                     ? 'earlier pre-range (NOT recent)'
                     : 'date unknown';
                 const tierTag = (s.evidenceTier || 'supporting').toUpperCase();
+                const studyTag = s.studyType || 'unknown';
+                const popTag = s.populationMatch || 'not_specified';
                 const subtopicLine =
                   s.matchedSubtopics && s.matchedSubtopics.length > 0
                     ? `\nMatched Subtopics: ${s.matchedSubtopics.join(', ')}`
                     : '';
+                const contextLine = s.contextNote ? `\nContext Scope Note: ${s.contextNote}` : '';
                 const authorsLine =
                   s.authors && s.authors.length > 0 ? `\nAuthors: ${s.authors.join(', ')}` : '';
-                const doiLine = s.doi ? `\nDOI: ${s.doi}` : '';
+                const doiLine = s.doi
+                  ? `\nDOI: ${s.doi} (${s.doiUrl || `https://doi.org/${s.doi}`}) [DOI Check: ${s.doiVerification || 'unavailable'}]`
+                  : '';
+                const originalUrlLine =
+                  s.originalUrl && s.originalUrl !== s.url ? `\nOriginal URL: ${s.originalUrl}` : '';
+                const qualityFlags = [
+                  s.uncertainFields && s.uncertainFields.length > 0
+                    ? `Conflicts: ${s.uncertainFields.join(', ')}`
+                    : '',
+                  s.missingFields && s.missingFields.length > 0
+                    ? `Missing: ${s.missingFields.join(', ')}`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' | ');
+                const flagLine = qualityFlags ? `\nMetadata Flags: ${qualityFlags}` : '';
                 const excerptLine = s.snippet ? `\nAbstract/Excerpt: ${s.snippet}` : '';
-                return `[${citationNum}] "${s.title}"\nEvidence Tier: ${tierTag} | Date Fit: ${recencyTag}\nPublication: ${s.publisher} (${s.year}) | Type: ${s.sourceType}${subtopicLine}${authorsLine}${doiLine}\nURL: ${s.url}${excerptLine}`;
+                return `[${citationNum}] "${s.title}"\nEvidence Tier: ${tierTag} | Study Type: ${studyTag} | Population Match: ${popTag} | Date Fit: ${recencyTag}\nPublication: ${s.publisher} (${s.year}) | Type: ${s.sourceType}${subtopicLine}${contextLine}${authorsLine}${doiLine}${originalUrlLine}${flagLine}\nURL: ${resolvePrimarySourceUrl(s) || s.url}${excerptLine}`;
               })
               .join('\n\n')
           : 'No verified academic or institutional public references were retrieved for this query.';
 
       const isDeep = depth === 'deep';
       const depthSpec = isDeep
-        ? `MODE: DEEP RESEARCH (rigorous, balanced, citation-grounded analytical report).
-- summary: 2 comprehensive paragraphs (6-8 substantive sentences total). Clearly distinguish established facts from research findings (citing [n] where directly supported by the numbered references) and analytical interpretation. Distinguish recent evidence${dateRange.label ? ` (${dateRange.label})` : ' (2022-2026)'} from older foundational studies when both are present. If verified direct references are limited or absent, state that clearly in the overview.
-- findings: 6 to 8 specific, concrete findings. Prefix each finding to distinguish its evidence basis, tier, AND time period:
-  - English: "Verified finding [n]: ..." ONLY when citing a DIRECT (or clearly qualified SUPPORTING) recent peer_reviewed/institution source whose actual abstract supports that claim; "Foundational study [n] (YYYY):" or "Earlier study [n] (YYYY):" for pre-range older works; "Contextual background [n]:" when citing a CONTEXTUAL source; "General analysis:" when unsupported.
-  - Arabic: "نتيجة بحثية [n]: ..." فقط عند الاستناد إلى مصدر مباشر (أو داعم) حديث محكّم/مؤسسي يدعم الادعاء فعلياً؛ أو "دراسة تأسيسية [n] (YYYY):" / "دراسة سابقة [n] (YYYY):" للأعمال الأقدم خارج النطاق الزمني؛ أو "سياق عام [n]:" عند الاستناد لمصدر سياقي؛ أو "تحليل عام:" عند غياب مصدر مباشر.
-- analysis: 2 to 3 detailed, balanced paragraphs covering underlying mechanisms, competing evidence, trade-offs, limitations (e.g. empirical gaps, equity/access, privacy, cost, reliability, human oversight), and context-dependent recommendations. Never claim any emerging technology or AI-based approach is automatically superior to traditional/established approaches.
+        ? `MODE: DEEP RESEARCH (rigorous, balanced, citation-grounded analytical synthesis).
+- summary: 2 comprehensive paragraphs (6-8 substantive sentences total). Clearly distinguish established facts from research findings (citing [n] where directly supported by the numbered references) and analytical interpretation. Distinguish recent evidence${dateRange.label ? ` (${dateRange.label})` : ' (2022-2026)'} from older foundational studies, AND clearly state if direct studies matching the exact target population (e.g., higher education / university students) are limited or insufficient.
+- findings: 6 to 8 specific, concrete findings. Prefix each finding accurately according to its evidence basis, methodology (studyType), tier, AND time period:
+  - English: "Verified finding [n]: ..." ONLY when citing a DIRECT (or clearly qualified SUPPORTING) recent peer_reviewed/institution source matching the target population whose actual abstract supports that claim; "Literature review [n]:" for review/meta-analysis sources; "Theoretical framework [n]:" for conceptual/proposal papers; "Foundational study [n] (YYYY):" or "Earlier study [n] (YYYY):" for pre-range older works; "Contextual background [n]:" when citing a CONTEXTUAL source (including K-12 studies on a higher-education query); "General analysis:" when unsupported.
+  - Arabic: "نتيجة بحثية [n]: ..." فقط عند الاستناد إلى مصدر مباشر (أو داعم) حديث محكّم/مؤسسي مطابق لسكان الدراسة؛ أو "مراجعة أدبية [n]:" للمراجعات الأدبية والتحليل البعدي؛ أو "إطار نظري [n]:" للأطر النظرية والمقترحات التقنية؛ أو "دراسة تأسيسية [n] (YYYY):" / "دراسة سابقة [n] (YYYY):" للأعمال الأقدم؛ أو "سياق عام [n]:" عند الاستناد لمصدر سياقي (مثل دراسات المدارس لسؤال جامعي)؛ أو "تحليل عام:" عند غياب مصدر مباشر.
+- analysis: 2 to 3 detailed, balanced comparative paragraphs that MUST synthesize ACROSS studies rather than repeating generic summaries: explicitly compare what studies AGREE on, where their findings/conclusions DIVERGE (and why—e.g. different populations, disciplines, regions, or methods), study LIMITATIONS (small samples, single-institution scope, self-report surveys, theoretical-only proposals, unknown methodology, or conflicting metadata flags), and context-dependent recommendations.
 - comparison: 4 to 5 balanced comparative rows showing genuine strengths AND limitations across different evaluation criteria. In each row, primaryOption is the option RECOMMENDED SPECIFICALLY for that criterion. NEVER automatically recommend AI in every row—different criteria MUST recommend different options where appropriate.
 - followUps: 4 to 5 sharp, specific follow-up research questions.`
         : `MODE: CONCISE SUMMARY (fast executive brief).
-- summary: 1 crisp paragraph (2-3 direct sentences) answering the research question clearly, citing [n] only when directly supported.
-- findings: exactly 3 concise, high-signal findings (citing [n] where directly supported by the listed references, distinguishing older foundational studies from recent findings when relevant, or noting general analysis when unsupported).
-- analysis: 1 compact, balanced paragraph (3-4 sentences) highlighting both benefits and limitations/trade-offs.
+- summary: 1 crisp paragraph (2-3 direct sentences) answering the research question clearly, citing [n] only when directly supported and noting any lack of direct target-population studies.
+- findings: exactly 3 concise, high-signal findings (citing [n] where directly supported, distinguishing reviews/theoretical/contextual/older studies from empirical findings, or noting general analysis when unsupported).
+- analysis: 1 compact, balanced comparative paragraph (3-4 sentences) comparing study agreements/differences, key limitations, and avoiding broad generalization.
 - comparison: 2 focused, balanced comparative rows (recommend the best-fit option specifically for each criterion—do not automatically recommend the same option in both rows).
 - followUps: 2 practical follow-up questions.`;
+
+      const constraintLabelsList = [
+        ...queryProfile.disciplines,
+        ...queryProfile.geographies,
+        ...queryProfile.technicalMethodConstraints,
+      ].map((c) => (replyInArabic ? c.labelAr : c.labelEn));
+      const queryConstraintsLine = queryProfile.hasStrictConstraints
+        ? `\nExtracted Query Constraints (ALL must match for a source to count as direct evidence): ${constraintLabelsList.join(', ')}\nTarget Audience: ${queryProfile.targetAudience}`
+        : `\nTarget Audience: ${queryProfile.targetAudience}`;
 
       const researchPrompt = `Conduct rigorous, balanced research on the following question and produce an original analytical report:
 
 Question: "${query}"
-Focus lens: ${scope}
+Focus lens: ${scope}${queryConstraintsLine}
 Requested date range: ${dateRange.label ? `${dateRange.label} (strictly separate pre-range foundational/earlier studies from recent evidence)` : isHistoricalQuery ? 'Historical / Foundational scholarship included' : 'Prioritize 2022-2026 findings while clearly labeling older foundational works'}
 Output language: ${replyInArabic ? 'Refined Modern Standard Arabic' : 'Crisp professional English'}
 
 ${depthSpec}
 
-STRICT EVIDENCE & INTEGRITY RULES:
+STRICT EVIDENCE, METHODOLOGY & INTEGRITY RULES:
 1. NEVER echo or merely rephrase the user's question as the summary or findings.
 2. NEVER invent authors, publications, years, DOIs, URLs, statistics, or empirical study results not directly supported by the verified references below.
-3. Explicitly evaluate each numbered reference [1..${verifiedSources.length}] in sourceNotes using its exact index (1-based). Set relevant=true ONLY if the publication's actual title, venue, and abstract genuinely address the user's research topic or a relevant secondary aspect—set relevant=false for off-topic papers (e.g., classroom-only education papers on an employment/labor-market query). Set foundational=true ONLY for genuinely important pre-range foundational/seminal works.
-4. Respect Evidence Tiers strictly: NEVER cite a CONTEXTUAL or weakly related source as proof of a direct claim (e.g., job displacement, wage inequality, or emerging careers). Use DIRECT sources for primary claims, SUPPORTING sources for secondary aspects, and CONTEXTUAL sources strictly for background.
-5. Add inline citation markers like [1] or [1, 2] ONLY next to statements genuinely supported by those exact verified references. Do not cite a reference marked relevant=false.
-6. Respect the requested date range: clearly distinguish recent evidence from older foundational/earlier research (pre-range). NEVER present an older study as recent evidence.
-7. Provide balanced, critical comparisons: do NOT portray AI or emerging approaches as automatically superior to traditional/established methods; vary which option is recommended in primaryOption based on each specific evaluation criterion.${
+3. Explicitly evaluate each numbered reference [1..${verifiedSources.length}] in sourceNotes using its exact index (1-based). Set relevant=false ONLY for genuinely off-topic papers unrelated to the domain at all. For K-12 / primary / secondary school studies on a higher-education query, keep relevant=true and clearly note in relevance that it is contextual background only (NOT direct evidence for universities). Set foundational=true ONLY for genuinely important pre-range foundational/seminal works.
+4. Respect Evidence Tiers AND Study Types strictly:
+   - Distinguish empirical, descriptive_qualitative, literature_review, theoretical_framework, and unknown. Do NOT invent a methodology if Study Type is "unknown".
+   - NEVER present a CONTEXTUAL source (e.g., K-12 school paper on a university query) or a theoretical framework as direct empirical proof.
+5. NO OVERGENERALIZATION: NEVER generalize findings from a limited sample, single university, survey, or narrow context to "all universities", "all students", "جميع الجامعات", or "كافة الطلاب". State the study scope/limitation explicitly.
+6. SYNTHESIS QUALITY: Compare real findings across cited studies — explicitly state points of agreement, divergence, and methodological or population limitations. If direct studies matching the question are insufficient, explicitly declare that instead of padding claims with weak/adjacent studies.
+7. Add inline citation markers like [1] or [1, 2] ONLY next to statements genuinely supported by those exact verified references. Do not cite a reference marked relevant=false.
+8. Respect the requested date range: clearly distinguish recent evidence from older foundational/earlier research (pre-range).
+9. If any reference has Metadata Flags (Conflicts or Missing or DOI Check: metadata_mismatch), do not claim its conflicted field as fully verified.
+10. Provide balanced, critical comparisons: do NOT portray AI or emerging approaches as automatically superior to traditional/established methods; vary which option is recommended in primaryOption based on each specific evaluation criterion.${
   replyInArabic
-    ? '\n8. Use pure, grammatically accurate Modern Standard Arabic script ONLY—never embed foreign script characters (such as Hebrew, Cyrillic, or Greek glyphs) inside Arabic words, and maintain proper gender agreement (e.g. "النموذج الهجين" not "النموذج الهجينة").'
+    ? '\n11. Use pure, grammatically accurate Modern Standard Arabic script ONLY—never embed foreign script characters (such as Hebrew, Cyrillic, or Greek glyphs) inside Arabic words, and maintain proper gender agreement (e.g. "النموذج الهجين" not "النموذج الهجينة").'
     : ''
 }
 
@@ -2889,13 +3184,24 @@ ${sourceContextBlock}`;
         publisher: string;
         year: string;
         url: string;
+        originalUrl?: string;
+        doiUrl?: string;
         authors?: string[];
         doi?: string;
         sourceType: ResearchSourceType;
         recency?: ResearchRecency;
         evidenceTier?: EvidenceTier;
+        studyType?: StudyType;
+        studyTypeReason?: string;
+        sourceEducationLevel?: EducationLevel;
+        populationMatch?: PopulationMatch;
+        contextNote?: string;
         matchedSubtopics?: string[];
         uncertainFields?: UncertainMetadataField[];
+        missingFields?: UncertainMetadataField[];
+        doiVerification?: DoiVerificationStatus;
+        doiMismatchFields?: UncertainMetadataField[];
+        isGenericPublisher?: boolean;
         verified: boolean;
         relevance: string;
       }> = [];
@@ -2917,10 +3223,18 @@ ${sourceContextBlock}`;
           modelRejectedWiki += 1;
           continue;
         }
-        if (note && note.relevant === false) {
+        const isUsefulAdjacentContext =
+          src.populationMatch === 'adjacent_k12' || src.populationMatch === 'adjacent_higher_ed';
+        const isUsefulBroaderContext =
+          src.matchType === 'broad_topic_only' || src.matchType === 'contextual_only';
+        if (note && note.relevant === false && !isUsefulAdjacentContext && !isUsefulBroaderContext) {
           modelRejectedUnrelated += 1;
           continue;
         }
+        const effectiveTier: EvidenceTier | undefined =
+          note && note.relevant === false && (isUsefulAdjacentContext || isUsefulBroaderContext)
+            ? 'contextual'
+            : src.evidenceTier;
         const newNum = finalSources.length + 1;
         indexMap.set(origNum, newNum);
         finalSources.push({
@@ -2929,20 +3243,34 @@ ${sourceContextBlock}`;
           publisher: src.publisher,
           year: src.year,
           url: src.url,
+          originalUrl: src.originalUrl,
+          doiUrl: src.doiUrl ?? buildDoiUrl(src.doi),
           authors: src.authors,
           doi: src.doi,
           sourceType: src.sourceType,
           recency: classifyEvidenceAlignedRecency(src.year, dateRange, Boolean(note?.foundational)),
-          evidenceTier: src.evidenceTier,
+          evidenceTier: effectiveTier,
+          studyType: src.studyType ?? 'unknown',
+          studyTypeReason: src.studyTypeReason,
+          sourceEducationLevel: src.sourceEducationLevel,
+          populationMatch: src.populationMatch,
+          contextNote: src.contextNote,
           matchedSubtopics: src.matchedSubtopics,
           uncertainFields: src.uncertainFields,
-          verified: src.verified,
+          missingFields: src.missingFields,
+          doiVerification: src.doiVerification,
+          doiMismatchFields: src.doiMismatchFields,
+          isGenericPublisher: src.isGenericPublisher,
+          verified: src.verified && src.doiVerification !== 'metadata_mismatch' && src.doiVerification !== 'not_found',
           relevance:
-            note?.relevance ||
-            src.snippet ||
-            (replyInArabic
-              ? `مرجع موثّق مرتبط بموضوع البحث (${src.publisher})`
-              : `Verified publication relevant to this topic (${src.publisher})`),
+            src.contextNote && note?.relevance && !note.relevance.includes(src.contextNote)
+              ? `${src.contextNote} ${note.relevance}`
+              : note?.relevance ||
+                src.contextNote ||
+                src.snippet ||
+                (replyInArabic
+                  ? `مرجع موثّق مرتبط بموضوع البحث (${src.publisher})`
+                  : `Verified publication relevant to this topic (${src.publisher})`),
         });
       }
 
@@ -2951,15 +3279,40 @@ ${sourceContextBlock}`;
       // discoveredTotal === found.total + rejected.duplicate + rejected.invalidMetadata
       const finalAccepted = emptyBuckets();
       let directOrSupportingAuthoritative = 0;
+      let exactConstrainedDirect = 0;
+      let supportingOrContextualRetained = 0;
       for (const s of finalSources) {
         bumpBucket(finalAccepted, s.sourceType);
+        const popAligned =
+          s.populationMatch !== 'adjacent_k12' &&
+          s.populationMatch !== 'adjacent_higher_ed' &&
+          s.populationMatch !== 'mismatch';
+        const srcMeta = verifiedSources.find((v) => v.id === s.id);
+        const isExactConstrained =
+          !queryProfile.hasStrictConstraints ||
+          (s.evidenceTier === 'direct' && srcMeta?.matchType === 'exact_constrained');
+        if (s.evidenceTier === 'supporting' || s.evidenceTier === 'contextual') {
+          supportingOrContextualRetained += 1;
+        }
         if (
-          (s.sourceType === 'peer_reviewed' || s.sourceType === 'institution') &&
-          (s.evidenceTier === 'direct' || s.evidenceTier === 'supporting')
+          popAligned &&
+          (s.sourceType === 'peer_reviewed' || s.sourceType === 'institution')
         ) {
-          directOrSupportingAuthoritative += 1;
+          if (queryProfile.hasStrictConstraints) {
+            if (isExactConstrained) {
+              exactConstrainedDirect += 1;
+              directOrSupportingAuthoritative += 1;
+            }
+          } else if (s.evidenceTier === 'direct' || s.evidenceTier === 'supporting') {
+            directOrSupportingAuthoritative += 1;
+          }
         }
       }
+      const requiredDirectCount = depth === 'deep' ? 2 : 1;
+      const academicEvidenceSufficient = queryProfile.hasStrictConstraints
+        ? exactConstrainedDirect >= requiredDirectCount
+        : directOrSupportingAuthoritative >= requiredDirectCount;
+
       const totalUnrelated = retrievalDiagnostics.rejected.unrelated + modelRejectedUnrelated;
       const totalLowQuality = retrievalDiagnostics.rejected.lowQualityOrWiki + modelRejectedWiki;
       const finalDiagnostics: SourceDiagnostics = {
@@ -2975,27 +3328,72 @@ ${sourceContextBlock}`;
         },
         providers: retrievalDiagnostics.providers,
         queriesTried: retrievalDiagnostics.queriesTried,
-        academicEvidenceSufficient: directOrSupportingAuthoritative >= (depth === 'deep' ? 2 : 1),
+        academicEvidenceSufficient,
       };
 
       const openAlexLimited = finalDiagnostics.providers.some(
         (p) => p.name === 'OpenAlex' && p.status === 'rate_limited'
       );
 
-      const insufficientSourcesNotice =
-        depth === 'deep' && directOrSupportingAuthoritative < 2
-          ? replyInArabic
-            ? directOrSupportingAuthoritative === 0
-              ? `الأدلة الأكاديمية أو المؤسسية المباشرة غير كافية لهذا الاستعلام حالياً${
+      const hasAdjacentContextual = finalSources.some(
+        (s) => s.populationMatch === 'adjacent_k12' || s.populationMatch === 'adjacent_higher_ed'
+      );
+
+      const allConstraintLabels = [
+        ...queryProfile.disciplines,
+        ...queryProfile.geographies,
+        ...queryProfile.technicalMethodConstraints,
+      ].map((c) => (replyInArabic ? c.labelAr : c.labelEn));
+
+      const insufficientSourcesNotice = !academicEvidenceSufficient && (depth === 'deep' || queryProfile.hasStrictConstraints || directOrSupportingAuthoritative === 0)
+        ? replyInArabic
+          ? queryProfile.hasStrictConstraints
+            ? exactConstrainedDirect === 0
+              ? `لا تتوفر دراسات أكاديمية أو مؤسسية مباشرة تطابق جميع قيود سؤال البحث (${allConstraintLabels.join('، ')})${
                   openAlexLimited ? ' (ملاحظة: OpenAlex وصل إلى حد الطلبات المؤقت 429)' : ''
-                }. تم استبعاد المصادر غير المرتبطة وويكيبيديا، ولم تُعتمد المصادر السياقية كأدلة مباشرة.`
-              : 'تم التحقق من مصدر مباشر أو داعم واحد فقط لهذا الموضوع. لم تُضف مراجع غير مرتبطة أو ضعيفة لإكمال القائمة، لذا يُرجى التمييز بين النتيجة الموثّقة والتحليل العام.'
+                }.${
+                  supportingOrContextualRetained > 0
+                    ? ` تم الاحتفاظ بـ ${supportingOrContextualRetained} مصادر عامة/داعمة أو سياقية لتقديم أفضل خلفية متاحة دون اعتبارها أدلة مباشرة.`
+                    : ' تم استبعاد المصادر غير المرتبطة وويكيبيديا.'
+                }`
+              : `تم التحقق من دراسة مباشرة واحدة فقط تطابق جميع قيود سؤال البحث (${allConstraintLabels.join('، ')}).${
+                  supportingOrContextualRetained > 0
+                    ? ` أُبقيت ${supportingOrContextualRetained} مصادر عامة أو سياقية للمقارنة فقط.`
+                    : ''
+                }`
             : directOrSupportingAuthoritative === 0
-            ? `Insufficient direct peer-reviewed or institutional evidence could be verified for this query${
+            ? `لا تتوفر دراسات أكاديمية أو مؤسسية مباشرة كافية تطابق سؤال البحث وفئته المستهدفة حالياً${
+                openAlexLimited ? ' (ملاحظة: OpenAlex وصل إلى حد الطلبات المؤقت 429)' : ''
+              }.${
+                hasAdjacentContextual
+                  ? ' تم الاحتفاظ بالدراسات المدرسية/المجاورة كمصادر سياقية فقط ولم تُعتمد كأدلة مباشرة.'
+                  : ' تم استبعاد المصادر غير المرتبطة وويكيبيديا، ولم تُعتمد المصادر السياقية كأدلة مباشرة.'
+              }`
+            : 'تم التحقق من مصدر مباشر أو داعم واحد فقط يطابق سؤال البحث وفئته المستهدفة. لم تُضف مراجع غير مرتبطة لإكمال القائمة، لذا يُرجى التمييز بين النتيجة الموثّقة والمصادر السياقية والتحليل العام.'
+          : queryProfile.hasStrictConstraints
+          ? exactConstrainedDirect === 0
+            ? `No direct peer-reviewed or institutional studies matching all required query constraints (${allConstraintLabels.join(', ')}) could be verified${
                 openAlexLimited ? ' (note: OpenAlex was temporarily rate-limited with HTTP 429)' : ''
-              }. Off-topic sources and Wikipedia were excluded, and contextual sources are not treated as proof of direct claims.`
-            : 'Only limited direct or supporting academic/institutional evidence could be verified for this query. Weak or off-topic sources were excluded rather than padding the list; distinguish cited findings from general analysis.'
-          : undefined;
+              }.${
+                supportingOrContextualRetained > 0
+                  ? ` ${supportingOrContextualRetained} broader supporting/contextual source(s) were preserved for background context only and are NOT treated as direct evidence.`
+                  : ' Off-topic sources and Wikipedia were excluded.'
+              }`
+            : `Only one direct study matching all required query constraints (${allConstraintLabels.join(', ')}) could be verified.${
+                supportingOrContextualRetained > 0
+                  ? ` ${supportingOrContextualRetained} broader supporting/contextual source(s) were retained for comparison only.`
+                  : ''
+              }`
+          : directOrSupportingAuthoritative === 0
+          ? `Insufficient direct peer-reviewed or institutional studies matching this query and target population could be verified${
+              openAlexLimited ? ' (note: OpenAlex was temporarily rate-limited with HTTP 429)' : ''
+            }.${
+              hasAdjacentContextual
+                ? ' Adjacent school/contextual studies were preserved as context only and are NOT treated as direct evidence.'
+                : ' Off-topic sources and Wikipedia were excluded, and contextual sources are not treated as proof of direct claims.'
+            }`
+          : 'Only limited direct or supporting academic/institutional evidence matching the target population could be verified for this query. Weak or off-topic sources were excluded rather than padding the list; distinguish cited findings from contextual background and general analysis.'
+        : undefined;
 
       // Remap inline [n] citations to match the exact kept finalSources numbering
       const remappedSummary = remapInlineCitations(String(parsed.summary || '').trim(), indexMap);
@@ -3005,11 +3403,20 @@ ${sourceContextBlock}`;
         : [];
 
       // Programmatic evidence-to-claim alignment guard:
-      // Downgrade unsupported claims, contextual-only "Verified findings", and pre-range "recent" labels.
+      // Downgrade unsupported claims, contextual-only "Verified findings", theoretical-as-empirical claims,
+      // overgeneralizing claims, and pre-range "recent" labels.
       const remappedFindings = rawRemappedFindings.map((finding) =>
         enforceFindingEvidenceAlignment(finding, finalSources, replyInArabic)
       );
-      validateCitationConsistency([remappedSummary, remappedAnalysis, ...remappedFindings], finalSources.length);
+      const consistency = validateCitationConsistency(
+        [remappedSummary, remappedAnalysis, ...remappedFindings],
+        finalSources.length
+      );
+      if (!consistency.valid) {
+        console.warn(
+          `[ORBIT Research] Dangling inline citation indices stripped/detected: ${consistency.invalidIndices.join(',')}`
+        );
+      }
 
       rateLimitCooldownUntil = 0;
       if (usedModel === MODEL_ID) {
