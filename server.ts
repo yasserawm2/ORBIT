@@ -27,6 +27,16 @@ import {
   type DateRangeSpec,
   type EvidenceTier,
 } from './server/sourceRelevance.ts';
+import {
+  buildChatSdkOptions,
+  createRequestDeadline,
+  executeChatStreamWithDeadline,
+  getChatDeadlineMs,
+  inspectGeminiError,
+  resolveTimeoutConfig,
+  type ErrorDiagnostics,
+  type StreamEventLike,
+} from './server/geminiExecution.ts';
 
 dotenv.config();
 
@@ -44,8 +54,7 @@ const MAX_TOTAL_WORKSPACE_FILE_CHARS = 24000;
 const MAX_MESSAGE_CHARS = 8000;
 const RATE_LIMIT_COOLDOWN_MS = 15000;
 const PRIMARY_MODEL_COOLDOWN_MS = 60000;
-const UPSTREAM_FIRST_TOKEN_TIMEOUT_MS = 20000;
-const UPSTREAM_JSON_TIMEOUT_MS = 28000;
+const TIMEOUT_CONFIG = resolveTimeoutConfig(process.env);
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -129,11 +138,23 @@ function extractErrorStatus(err: unknown): number | null {
   return null;
 }
 
-function logUpstreamError(route: string, model: string, err: unknown): void {
-  const status = extractErrorStatus(err);
-  const name = err instanceof Error ? err.name : typeof err;
-  const msg = scrubSecret(err instanceof Error ? err.message : String(err)).slice(0, 260);
-  console.warn(`[ORBIT Gemini] route=${route} model=${model} status=${status ?? 'none'} name=${name} msg="${msg}"`);
+function logUpstreamError(
+  route: string,
+  model: string,
+  err: unknown,
+  extra?: { diagnostics?: ErrorDiagnostics; hopCount?: number; elapsedMs?: number }
+): void {
+  const diag = extra?.diagnostics ?? inspectGeminiError(err);
+  const status = extractErrorStatus(err) ?? diag.status;
+  const name = diag.name;
+  const msg = scrubSecret(diag.message).slice(0, 260);
+  const causePart = diag.causeName ? ` cause=${diag.causeName}` : '';
+  const hopPart = typeof extra?.hopCount === 'number' ? ` hops=${extra.hopCount}` : '';
+  const elapsedPart = typeof extra?.elapsedMs === 'number' ? ` elapsedMs=${extra.elapsedMs}` : '';
+  const tokenPart = diag.hasContinuationToken ? ' hasContinuationToken=true' : '';
+  console.warn(
+    `[ORBIT Gemini] route=${route} model=${model} status=${status ?? 'none'} name=${name}${causePart}${hopPart}${elapsedPart}${tokenPart} msg="${msg}"`
+  );
 }
 
 function getGeminiClient(): GoogleGenAI {
@@ -239,7 +260,40 @@ function formatError(err: unknown, language: Language): {
     };
   }
 
-  if (/timeout|AbortError|ETIMEDOUT/i.test(raw)) {
+  const diag = inspectGeminiError(err);
+
+  if (diag.isContinuationTimeout) {
+    return {
+      status: 504,
+      code: 'CONTINUATION_TIMEOUT',
+      shouldFallback: true,
+      message: isAr
+        ? 'استغرقت استجابة Gemini الممتدة وقتاً أطول من الحد الزمني المسموح قبل اكتمالها. تم تفعيل الوضع التجريبي الاحتياطي مؤقتاً؛ يمكنك إعادة المحاولة أو تقسيم السؤال.'
+        : 'Gemini reached the overall response deadline before automatic continuation finished. Demo Mode is active temporarily; please retry or break the request into smaller parts.',
+    };
+  }
+
+  if (diag.isContinuationInterrupted) {
+    return {
+      status: 504,
+      code: 'CONTINUATION_INTERRUPTED',
+      shouldFallback: true,
+      message: isAr
+        ? 'انقطع استكمال استجابة Gemini أثناء التوليد. يرجى إعادة المحاولة لإكمال الإجابة.'
+        : 'Gemini stream continuation was interrupted before completion. Please retry to finish the response.',
+    };
+  }
+
+  if (diag.isAbort) {
+    return {
+      status: 499,
+      code: 'CLIENT_ABORTED',
+      shouldFallback: false,
+      message: isAr ? 'تم إيقاف التوليد.' : 'Generation stopped.',
+    };
+  }
+
+  if (diag.isTimeout || /timeout|ETIMEDOUT/i.test(raw)) {
     return {
       status: 504,
       code: 'TIMEOUT',
@@ -2348,6 +2402,15 @@ async function startServer() {
       lastFallbackCode,
       lastErrorStatus,
       lastModelUsed,
+      timeouts: {
+        chatMs: TIMEOUT_CONFIG.chatTimeoutMs,
+        chatDeepMs: TIMEOUT_CONFIG.chatDeepTimeoutMs,
+        researchMs: TIMEOUT_CONFIG.researchTimeoutMs,
+        deepResearchMs: TIMEOUT_CONFIG.deepResearchTimeoutMs,
+        jsonMs: TIMEOUT_CONFIG.jsonTimeoutMs,
+        maxContinuationHops: TIMEOUT_CONFIG.maxContinuationHops,
+        chatMaxRetries: TIMEOUT_CONFIG.chatMaxRetries,
+      },
     });
   });
 
@@ -2383,9 +2446,13 @@ async function startServer() {
     const workspaceFiles = sanitizeWorkspaceFiles(body.workspaceFiles, attachedFile);
 
     let aborted = false;
+    const clientAbortController = new AbortController();
     res.on('close', () => {
       if (!res.writableEnded) {
         aborted = true;
+        if (!clientAbortController.signal.aborted) {
+          clientAbortController.abort(new Error('CLIENT_ABORTED'));
+        }
       }
     });
 
@@ -2404,6 +2471,7 @@ async function startServer() {
 
     let emittedText = false;
     let lastErr: unknown = null;
+    const chatDeadline = createRequestDeadline(getChatDeadlineMs(mode, TIMEOUT_CONFIG));
     try {
       const ai = getGeminiClient();
       const inputSteps = messages.map((msg) => ({
@@ -2413,88 +2481,94 @@ async function startServer() {
       const systemInstruction = buildSystemInstruction(mode, language, attachedFile, workspaceFiles);
       const candidates = getCandidateModels();
 
-      for (const candidateModel of candidates) {
-        if (aborted) break;
-        try {
-          const stream = await withTimeout(
-            ai.interactions.create(
-              {
-                model: candidateModel,
-                input: inputSteps,
-                system_instruction: systemInstruction,
-                generation_config: {
-                  thinking_level: mode === 'general' ? 'low' : 'medium',
-                },
-                stream: true,
-                store: false,
-              },
-              NO_RETRY_OPTIONS(UPSTREAM_FIRST_TOKEN_TIMEOUT_MS)
-            ),
-            UPSTREAM_FIRST_TOKEN_TIMEOUT_MS
-          );
-
-          for await (const event of stream) {
-            if (aborted) break;
-            if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
-              if (!emittedText) {
-                rateLimitCooldownUntil = 0;
-                if (candidateModel === MODEL_ID) {
-                  primaryModelCooldownUntil = 0;
-                }
-                lastFallbackCode = null;
-                lastErrorStatus = null;
-                lastModelUsed = candidateModel;
-                res.write(`data: ${JSON.stringify({ type: 'meta', source: 'gemini', model: candidateModel })}\n\n`);
-              }
-              emittedText = true;
-              res.write(`data: ${JSON.stringify({ type: 'delta', text: event.delta.text })}\n\n`);
-            }
-          }
-
-          if (emittedText || aborted) {
-            break;
-          }
-          lastErr = new Error('EMPTY_RESPONSE');
-        } catch (modelErr) {
-          lastErr = modelErr;
-          logUpstreamError('/api/ai/chat', candidateModel, modelErr);
-          const errFormatted = formatError(modelErr, language);
-          if (emittedText) {
-            throw modelErr;
-          }
-          if (candidateModel === MODEL_ID && errFormatted.code === 'RATE_LIMIT') {
-            primaryModelCooldownUntil = Date.now() + PRIMARY_MODEL_COOLDOWN_MS;
-            continue;
-          }
-          throw modelErr;
-        }
-      }
-
-      if (!aborted) {
-        if (!emittedText) {
-          const fallbackText = buildFallbackChatReply(lastUserPrompt, mode, language, attachedFile, workspaceFiles);
-          lastFallbackCode = 'EMPTY_RESPONSE';
-          lastErrorStatus = extractErrorStatus(lastErr);
-          await streamFallbackText(
-            res,
-            fallbackText,
-            {
-              reason: 'EMPTY_RESPONSE',
-              message:
-                language === 'ar'
-                  ? 'لم يُرجع Gemini نصاً لهذا الطلب. تم عرض رد تجريبي احتياطي وسيعود التطبيق تلقائياً للخدمة المباشرة.'
-                  : 'Gemini returned an empty response. Showing a Demo Mode reply while keeping automatic live retries active.',
+      const execResult = await executeChatStreamWithDeadline({
+        candidates,
+        primaryModel: MODEL_ID,
+        deadline: chatDeadline,
+        config: TIMEOUT_CONFIG,
+        clientAbortSignal: clientAbortController.signal,
+        isClientAborted: () => aborted,
+        createStream: async ({ model, timeoutMs, signal, maxRetries, continuationToken }) => {
+          const params: Record<string, unknown> = {
+            model,
+            input: inputSteps,
+            system_instruction: systemInstruction,
+            generation_config: {
+              thinking_level: mode === 'general' ? 'low' : 'medium',
             },
-            () => aborted
+            stream: true,
+            store: false,
+            automatic_continuation: true,
+          };
+          if (continuationToken) {
+            params.continuation_token = continuationToken;
+          }
+          const stream = await ai.interactions.create(
+            params as unknown as Parameters<typeof ai.interactions.create>[0],
+            buildChatSdkOptions(timeoutMs, signal, maxRetries) as unknown as Parameters<
+              typeof ai.interactions.create
+            >[1]
           );
-          return;
-        }
-        res.write(`data: ${JSON.stringify({ type: 'done', source: 'gemini', model: lastModelUsed })}\n\n`);
-        res.end();
+          return stream as AsyncIterable<StreamEventLike>;
+        },
+        classifyErrorCode: (err) => formatError(err, language).code,
+        onTextDelta: (text, model, isFirst) => {
+          if (isFirst) {
+            rateLimitCooldownUntil = 0;
+            if (model === MODEL_ID) {
+              primaryModelCooldownUntil = 0;
+            }
+            lastFallbackCode = null;
+            lastErrorStatus = null;
+            lastModelUsed = model;
+            res.write(`data: ${JSON.stringify({ type: 'meta', source: 'gemini', model })}\n\n`);
+          }
+          emittedText = true;
+          res.write(`data: ${JSON.stringify({ type: 'delta', text })}\n\n`);
+        },
+        onModelError: (model, err, diagnostics, hopCount) => {
+          logUpstreamError('/api/ai/chat', model, err, {
+            diagnostics,
+            hopCount,
+            elapsedMs: chatDeadline.elapsedMs(),
+          });
+        },
+        onPrimaryCooldown: () => {
+          primaryModelCooldownUntil = Date.now() + PRIMARY_MODEL_COOLDOWN_MS;
+        },
+      });
+
+      emittedText = execResult.emittedText;
+      lastErr = execResult.lastError;
+      if (execResult.aborted || aborted) {
+        return;
       }
+
+      if (!emittedText) {
+        const fallbackText = buildFallbackChatReply(lastUserPrompt, mode, language, attachedFile, workspaceFiles);
+        lastFallbackCode = 'EMPTY_RESPONSE';
+        lastErrorStatus = extractErrorStatus(lastErr);
+        await streamFallbackText(
+          res,
+          fallbackText,
+          {
+            reason: 'EMPTY_RESPONSE',
+            message:
+              language === 'ar'
+                ? 'لم يُرجع Gemini نصاً لهذا الطلب. تم عرض رد تجريبي احتياطي وسيعود التطبيق تلقائياً للخدمة المباشرة.'
+                : 'Gemini returned an empty response. Showing a Demo Mode reply while keeping automatic live retries active.',
+          },
+          () => aborted
+        );
+        return;
+      }
+
+      res.write(`data: ${JSON.stringify({ type: 'done', source: 'gemini', model: lastModelUsed })}\n\n`);
+      res.end();
     } catch (err) {
       if (aborted) return;
       const formatted = formatError(err, language);
+      if (formatted.code === 'CLIENT_ABORTED') return;
       lastFallbackCode = formatted.code;
       lastErrorStatus = extractErrorStatus(err) ?? formatted.status;
       if (formatted.code === 'RATE_LIMIT') {
@@ -2644,16 +2718,32 @@ ${sourceContextBlock}`;
       let usedModel = FALLBACK_MODEL_ID;
       let lastModelErr: unknown = null;
 
+      const researchDeadline = createRequestDeadline(
+        isDeep ? TIMEOUT_CONFIG.deepResearchTimeoutMs : TIMEOUT_CONFIG.researchTimeoutMs
+      );
+
       for (const candidateModel of candidates) {
         if (candidateModel === MODEL_ID && isPrimaryCooldownActive()) {
           continue;
         }
+        if (researchDeadline.isExpired()) {
+          const timeoutErr = new Error(
+            `interactions.create() timed out after ${researchDeadline.totalTimeoutMs} ms before automatic continuation finished.`
+          );
+          timeoutErr.name = 'ContinuationTimeoutError';
+          lastModelErr = timeoutErr;
+          break;
+        }
         try {
           const thinkingLevel = isDeep ? 'medium' : 'low';
-          const perModelTimeout = candidateModel === MODEL_ID ? 14000 : isDeep ? 32000 : 24000;
+          const perModelCap =
+            candidateModel === MODEL_ID
+              ? Math.floor(researchDeadline.totalTimeoutMs * TIMEOUT_CONFIG.primaryModelTimeoutRatio)
+              : undefined;
+          const perModelTimeout = researchDeadline.hopTimeoutMs(perModelCap);
           const retryOpts =
             candidateModel === FALLBACK_MODEL_ID
-              ? RESEARCH_RETRY_OPTIONS(perModelTimeout, 2)
+              ? RESEARCH_RETRY_OPTIONS(perModelTimeout, 1)
               : NO_RETRY_OPTIONS(perModelTimeout);
           const interaction = await withTimeout(
             ai.interactions.create(
@@ -3052,9 +3142,9 @@ ${sourceContextBlock}`;
                 },
                 store: false,
               },
-              NO_RETRY_OPTIONS(UPSTREAM_JSON_TIMEOUT_MS)
+              NO_RETRY_OPTIONS(TIMEOUT_CONFIG.jsonTimeoutMs)
             ),
-            UPSTREAM_JSON_TIMEOUT_MS
+            TIMEOUT_CONFIG.jsonTimeoutMs
           );
 
           rawText = interaction.output_text?.trim() || '{"slots":[]}';
