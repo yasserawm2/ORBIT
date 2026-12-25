@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en" dir="ltr" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#070B17" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="format-detection" content="telephone=no" />
+    <title>ORBIT — Bilingual AI Workspace</title>
+    <meta
+      name="description"
+      content="A mobile-first bilingual AI workspace featuring a central chat assistant, research tools, file analysis, smart tasks, and personal notes with full Arabic RTL and English LTR support."
+    />
+    <meta property="og:title" content="ORBIT — Bilingual AI Workspace" />
+    <meta
+      property="og:description"
+      content="A mobile-first bilingual AI workspace featuring a central chat assistant, research tools, file analysis, smart tasks, and personal notes with full Arabic RTL and English LTR support."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Outfit:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body class="bg-[#070B17] text-[#F4F7FC] antialiased selection:bg-[#6D28D9]/40 selection:text-white" style="background-color:#070B17;color:#F4F7FC;margin:0">
+    <div id="root"></div>
+    <div id="orbit-boot-fallback" style="display:none;min-height:100vh;padding:24px;box-sizing:border-box;background:#070B17;color:#F4F7FC;font-family:system-ui,-apple-system,sans-serif;align-items:center;justify-content:center">
+      <div style="max-width:420px;width:100%;background:#0D1426;border:1px solid rgba(148,163,184,0.22);border-radius:16px;padding:24px">
+        <h1 style="margin:0 0 8px;font-size:20px;font-weight:600;color:#F4F7FC">Unable to load ORBIT</h1>
+        <p style="margin:0 0 12px;font-size:14px;line-height:1.55;color:#9BAAC4">A browser or startup error prevented the app from loading. Reload the page to try again.</p>
+        <p id="orbit-boot-error-detail" dir="ltr" style="display:none;margin:0 0 16px;padding:10px 12px;border-radius:10px;background:#070B17;border:1px solid rgba(248,113,113,0.3);font-family:ui-monospace,SFMono-Regular,monospace;font-size:12px;color:#FCA5A5;word-break:break-word"></p>
+        <button type="button" onclick="window.location.reload()" style="min-height:42px;padding:0 18px;border-radius:12px;border:0;background:#4F46E5;color:#FFFFFF;font-size:14px;font-weight:600;cursor:pointer">Reload Page</button>
+      </div>
+    </div>
+    <noscript>
+      <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#070B17;color:#F4F7FC;font-family:system-ui,-apple-system,sans-serif;text-align:center">
+        ORBIT requires JavaScript enabled to run.
+      </div>
+    </noscript>
+    <script>
+      (function () {
+        var shown = false;
+        function showBootError(msg) {
+          if (window.__ORBIT_MOUNTED__ || shown) return;
+          shown = true;
+          var root = document.getElementById('root');
+          var box = document.getElementById('orbit-boot-fallback');
+          var detail = document.getElementById('orbit-boot-error-detail');
+          if (root) root.style.display = 'none';
+          if (box) box.style.display = 'flex';
+          if (detail && msg) {
+            var safe = String(msg)
+              .replace(/AIza[0-9A-Za-z\-_]{15,}/g, '[REDACTED]')
+              .replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]')
+              .slice(0, 240);
+            detail.textContent = safe;
+            detail.style.display = 'block';
+          }
+        }
+        window.addEventListener('error', function (ev) {
+          if (window.__ORBIT_MOUNTED__) return;
+          var target = ev && ev.target;
+          if (target && target !== window && target.tagName && target.tagName !== 'SCRIPT') {
+            return;
+          }
+          var text = (ev && ev.message) ? ev.message : 'A required script failed to load.';
+          showBootError(text);
+        }, true);
+        window.addEventListener('unhandledrejection', function (ev) {
+          if (!window.__ORBIT_MOUNTED__) {
+            var reason = ev && ev.reason;
+            showBootError(reason && reason.message ? reason.message : String(reason || 'Startup error'));
+          }
+        });
+        window.setTimeout(function () {
+          if (!window.__ORBIT_MOUNTED__) {
+            showBootError('The app took too long to initialize. Your browser may not support a required module feature.');
+          }
+        }, 10000);
+      })();
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

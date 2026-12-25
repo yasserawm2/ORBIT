@@ -1,0 +1,136 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-orbit-bg: #070B17;
+  --color-orbit-surface: #0D1426;
+  --color-orbit-elevated: #121B33;
+  --color-orbit-hover: #172340;
+  --color-orbit-border: rgba(148, 163, 184, 0.14);
+  --color-orbit-border-strong: rgba(148, 163, 184, 0.24);
+  --color-orbit-blue: #3B82F6;
+  --color-orbit-blue-soft: #60A5FA;
+  --color-orbit-purple: #7C3AED;
+  --color-orbit-purple-soft: #A78BFA;
+  --color-orbit-indigo: #4F46E5;
+  --color-orbit-text: #F4F7FC;
+  --color-orbit-text-secondary: #C6D1E6;
+  --color-orbit-text-muted: #8696B4;
+
+  --font-display: "Outfit", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    background-color: var(--color-orbit-bg);
+    color: var(--color-orbit-text);
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html[dir="rtl"] {
+    font-family: "IBM Plex Sans Arabic", "Plus Jakarta Sans", system-ui, sans-serif;
+  }
+
+  html[dir="rtl"] .font-display {
+    font-family: "IBM Plex Sans Arabic", "Outfit", system-ui, sans-serif;
+  }
+
+  body {
+    overflow-x: clip;
+    background-color: var(--color-orbit-bg);
+    letter-spacing: 0.005em;
+  }
+
+  html[dir="rtl"] body {
+    letter-spacing: 0;
+  }
+
+  button,
+  a,
+  select {
+    touch-action: manipulation;
+  }
+
+  /* Prevent iOS Safari from auto-zooming the viewport on input focus */
+  @media (max-width: 1023px) {
+    input:not([type="file"]):not([type="checkbox"]):not([type="radio"]),
+    textarea,
+    select {
+      font-size: 16px !important;
+    }
+  }
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+}
+
+.pt-safe {
+  padding-top: max(0px, env(safe-area-inset-top, 0px));
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.orbit-surface {
+  background-color: rgba(13, 20, 38, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.orbit-surface-elevated {
+  background-color: rgba(18, 27, 51, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.orbit-glass {
+  background-color: rgba(7, 11, 23, 0.84);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.orbit-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.orbit-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.orbit-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.18);
+  border-radius: 9999px;
+}
+
+.orbit-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.32);
+}
+
+@keyframes orbitFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-up {
+  animation: orbitFadeUp 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-up {
+    animation: none;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}

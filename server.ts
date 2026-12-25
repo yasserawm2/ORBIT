@@ -1,0 +1,3156 @@
+import { randomUUID } from 'crypto';
+import { GoogleGenAI } from '@google/genai';
+import dotenv from 'dotenv';
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import {
+  deduplicateAndReconcileSources,
+  DOI_REGEX,
+  isPublicHttpUrl,
+  isValidPubYear,
+  normalizeDoi,
+  remapInlineCitations,
+  validateCitationConsistency,
+  verifySourceRecord,
+  type ResearchRecency,
+  type ResearchSourceType,
+  type UncertainMetadataField,
+} from './server/sourceValidation.ts';
+import {
+  classifyEvidenceAlignedRecency,
+  detectResearchDomain,
+  enforceFindingEvidenceAlignment,
+  parseRequestedDateRange,
+  scoreSemanticRelevance,
+  type DateRangeSpec,
+  type EvidenceTier,
+} from './server/sourceRelevance.ts';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const MODEL_ID = process.env.GEMINI_MODEL?.trim() || 'gemini-helium';
+const FALLBACK_MODEL_ID =
+  process.env.GEMINI_FALLBACK_MODEL?.trim() || 'gemini-3.5-flash-lite';
+const MAX_HISTORY_MESSAGES = 24;
+const MAX_FILE_CONTEXT_CHARS = 16000;
+const MAX_WORKSPACE_FILES = 6;
+const MAX_TOTAL_WORKSPACE_FILE_CHARS = 24000;
+const MAX_MESSAGE_CHARS = 8000;
+const RATE_LIMIT_COOLDOWN_MS = 15000;
+const PRIMARY_MODEL_COOLDOWN_MS = 60000;
+const UPSTREAM_FIRST_TOKEN_TIMEOUT_MS = 20000;
+const UPSTREAM_JSON_TIMEOUT_MS = 28000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`timeout after ${ms}ms`));
+    }, ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+type Language = 'en' | 'ar';
+type AssistantMode = 'general' | 'research' | 'analyze' | 'plan';
+
+interface IncomingMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+interface AttachedFileContext {
+  name: string;
+  extension?: string;
+  content: string;
+  wordCount?: number;
+}
+
+interface OpenTaskInput {
+  title: string;
+  priority: string;
+  dueDate: string;
+}
+
+// Short cooldown strictly on 429 so rapid clicks don't spam the API;
+// automatically attempts real Gemini again once cooldown elapses.
+let rateLimitCooldownUntil = 0;
+let primaryModelCooldownUntil = 0;
+let lastFallbackCode: string | null = null;
+let lastErrorStatus: number | null = null;
+let lastModelUsed: string | null = null;
+
+function isCooldownActive(): boolean {
+  return Date.now() < rateLimitCooldownUntil;
+}
+
+function isPrimaryCooldownActive(): boolean {
+  return Date.now() < primaryModelCooldownUntil;
+}
+
+function getCandidateModels(): string[] {
+  return isPrimaryCooldownActive() ? [FALLBACK_MODEL_ID] : [MODEL_ID, FALLBACK_MODEL_ID];
+}
+
+function scrubSecret(input: unknown): string {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  let text = String(input ?? '');
+  if (apiKey.length >= 6) {
+    text = text.split(apiKey).join('[REDACTED]');
+  }
+  return text
+    .replace(/AIza[0-9A-Za-z\-_]{15,}/g, '[REDACTED]')
+    .replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]');
+}
+
+function extractErrorStatus(err: unknown): number | null {
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    'status' in err &&
+    typeof (err as { status?: unknown }).status === 'number'
+  ) {
+    return (err as { status: number }).status;
+  }
+  return null;
+}
+
+function logUpstreamError(route: string, model: string, err: unknown): void {
+  const status = extractErrorStatus(err);
+  const name = err instanceof Error ? err.name : typeof err;
+  const msg = scrubSecret(err instanceof Error ? err.message : String(err)).slice(0, 260);
+  console.warn(`[ORBIT Gemini] route=${route} model=${model} status=${status ?? 'none'} name=${name} msg="${msg}"`);
+}
+
+function getGeminiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || !apiKey.trim()) {
+    const err = new Error('MISSING_API_KEY');
+    (err as Error & { status?: number }).status = 500;
+    throw err;
+  }
+  return new GoogleGenAI({
+    apiKey: apiKey.trim(),
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+// Fail fast on 429 (excluded from retry_codes) so quota errors surface
+// immediately as RATE_LIMIT instead of stalling ~32.5s and masquerading as
+// NETWORK_ERROR, while still giving transient 5xx spikes (e.g. 503) one fast retry.
+const NO_RETRY_OPTIONS = (timeoutMs: number) => ({
+  retries: {
+    strategy: 'attempt-count-backoff' as const,
+    backoff: {
+      initialInterval: 400,
+      maxInterval: 1500,
+      exponent: 2,
+      maxElapsedTime: 3000,
+    },
+    retryConnectionErrors: false,
+    maxRetries: 1,
+  },
+  retry_codes: ['500', '502', '503', '504'],
+  timeout_ms: timeoutMs,
+});
+
+const RESEARCH_RETRY_OPTIONS = (timeoutMs: number, maxRetries: number) => ({
+  retries: {
+    strategy: 'attempt-count-backoff' as const,
+    backoff: {
+      initialInterval: 700,
+      maxInterval: 2500,
+      exponent: 2,
+      maxElapsedTime: 6500,
+    },
+    retryConnectionErrors: false,
+    maxRetries,
+  },
+  retry_codes: ['500', '502', '503', '504'],
+  timeout_ms: timeoutMs,
+});
+
+function formatError(err: unknown, language: Language): {
+  status: number;
+  message: string;
+  code: string;
+  shouldFallback: boolean;
+} {
+  const raw = err instanceof Error ? err.message : String(err);
+  const statusProp = extractErrorStatus(err);
+
+  const isAr = language === 'ar';
+
+  if (raw === 'COOLDOWN_429' || statusProp === 429 || /RESOURCE_EXHAUSTED|quota|rate limit/i.test(raw)) {
+    return {
+      status: 429,
+      code: 'RATE_LIMIT',
+      shouldFallback: true,
+      message: isAr
+        ? 'تم تجاوز حصة Gemini API مؤقتاً (429). يعمل الوضع التجريبي الاحتياطي الآن، وسيعود ORBIT تلقائياً إلى Gemini فور توفر الحصة.'
+        : 'Gemini API quota or rate limit reached (429). Demo Mode is responding for now, and ORBIT will automatically switch back to Gemini once available.',
+    };
+  }
+
+  if (raw === 'MISSING_API_KEY') {
+    return {
+      status: 500,
+      code: 'MISSING_API_KEY',
+      shouldFallback: true,
+      message: isAr
+        ? 'مفتاح Gemini API غير مُعدّ حالياً. يعمل الوضع التجريبي الاحتياطي مؤقتاً حتى يتم إعداد المفتاح في Settings > Secrets.'
+        : 'GEMINI_API_KEY is not configured. Demo Mode is active temporarily until the key is set in Settings > Secrets.',
+    };
+  }
+
+  if (statusProp === 401 || statusProp === 403 || /PERMISSION_DENIED|API_KEY_INVALID|invalid api key/i.test(raw)) {
+    return {
+      status: statusProp === 403 ? 403 : 400,
+      code: 'AUTH_ERROR',
+      shouldFallback: true,
+      message: isAr
+        ? 'تعذّر التحقق من مفتاح Gemini API. يعمل الوضع التجريبي الاحتياطي مؤقتاً؛ يرجى مراجعة المفتاح في Settings > Secrets.'
+        : 'Unable to authenticate with Gemini API. Demo Mode is active temporarily; please verify your key in Settings > Secrets.',
+    };
+  }
+
+  if (statusProp === 404 || /NOT_FOUND|model.*not found/i.test(raw)) {
+    return {
+      status: 404,
+      code: 'MODEL_NOT_FOUND',
+      shouldFallback: true,
+      message: isAr
+        ? `النموذج (${MODEL_ID}) غير متاح حالياً. يعمل الوضع التجريبي الاحتياطي مؤقتاً.`
+        : `The model (${MODEL_ID}) is currently unavailable. Demo Mode is active temporarily.`,
+    };
+  }
+
+  if (/timeout|AbortError|ETIMEDOUT/i.test(raw)) {
+    return {
+      status: 504,
+      code: 'TIMEOUT',
+      shouldFallback: true,
+      message: isAr
+        ? 'استغرقت استجابة Gemini وقتاً أطول من المعتاد. تم تفعيل الوضع التجريبي الاحتياطي مؤقتاً وسيعود ORBIT للاتصال تلقائياً.'
+        : 'Gemini took longer than expected to respond. Demo Mode is active temporarily and will automatically retry on your next request.',
+    };
+  }
+
+  if (/ECONNRESET|fetch failed|ECONNREFUSED|ENOTFOUND|network/i.test(raw)) {
+    return {
+      status: 504,
+      code: 'NETWORK_ERROR',
+      shouldFallback: true,
+      message: isAr
+        ? 'تعذّر الاتصال بخدمة Gemini مؤقتاً. يعمل الوضع التجريبي الاحتياطي الآن، وسيعود الاتصال تلقائياً عند توفر الخدمة.'
+        : 'Unable to reach Gemini right now. Demo Mode is active temporarily and will automatically reconnect when available.',
+    };
+  }
+
+  return {
+    status: statusProp && statusProp >= 400 && statusProp < 600 ? statusProp : 500,
+    code: 'UPSTREAM_ERROR',
+    shouldFallback: true,
+    message: isAr
+      ? 'الخدمة غير متاحة مؤقتاً. تم تفعيل الوضع التجريبي الاحتياطي وسيعود ORBIT تلقائياً إلى Gemini عند الاستقرار.'
+      : 'Gemini is temporarily unavailable. Demo Mode is responding for now and will automatically return to Gemini.',
+  };
+}
+
+function detectArabic(text: string, fallback: Language): Language {
+  if (/[\u0600-\u06FF]/.test(text)) return 'ar';
+  if (fallback === 'ar' && !/[a-zA-Z]/.test(text)) return 'ar';
+  return 'en';
+}
+
+function buildFallbackChatReply(
+  prompt: string,
+  mode: AssistantMode,
+  uiLanguage: Language,
+  attachedFile?: AttachedFileContext | null,
+  workspaceFiles?: AttachedFileContext[]
+): string {
+  const lang = detectArabic(prompt, uiLanguage);
+  const topic = prompt.trim().slice(0, 80) || (lang === 'ar' ? 'هذا الموضوع' : 'this topic');
+  const effectiveFile =
+    attachedFile && attachedFile.content
+      ? attachedFile
+      : workspaceFiles && workspaceFiles.length > 0 && /(file|document|upload|txt|md|csv|json|summary|summarize|ملف|المرفوع|مستند|لخص|لخّص)/i.test(prompt)
+      ? workspaceFiles.find((f) => prompt.toLowerCase().includes(f.name.toLowerCase())) ?? workspaceFiles[0]
+      : null;
+
+  if (effectiveFile && effectiveFile.content) {
+    const lines = effectiveFile.content.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    const words = effectiveFile.wordCount ?? effectiveFile.content.split(/\s+/).filter(Boolean).length;
+    const sample = lines.slice(0, 3).map((l) => l.trim().slice(0, 120));
+
+    if (lang === 'ar') {
+      return `استناداً إلى الملف المرفق **${effectiveFile.name}** (رد احتياطي تجريبي):
+
+- الحجم المقروء: **${words.toLocaleString('en-US')} كلمة** عبر **${lines.length} سطراً**.
+- مقتطف من أبرز الأسطر:
+${sample.map((s) => `  - ${s}`).join('\n')}
+
+**الخطوة المقترحة:**
+راجع النقاط الرئيسية في قسم **تحليل الملفات**، أو أعد إرسال سؤالك بعد لحظات للحصول على تحليل كامل عبر Gemini.`;
+    }
+
+    return `Reviewing **${effectiveFile.name}** (Demo Mode response):
+
+- Parsed scope: **${words.toLocaleString()} words** across **${lines.length} non-empty lines**.
+- Leading lines from the file:
+${sample.map((s) => `  - ${s}`).join('\n')}
+
+**Suggested next step:**
+Inspect full metrics inside **File Analysis**, or resend your question in a moment for a live Gemini synthesis.`;
+  }
+
+  if (lang === 'ar') {
+    if (mode === 'plan') {
+      return `إليك خطة تنفيذية أولية حول **${topic}**:
+
+1. **تحديد الأولوية (المرحلة الأولى)**
+   - حصر النتيجة الأساسية المطلوبة في هدف واحد واضح.
+   - تقسيم العمل إلى 3 مهام قابلة للتنفيذ في قسم **المهام الذكية**.
+
+2. **التنفيذ المركز (المرحلة الثانية)**
+   - تخصيص جلسة تركيز يومية (60–90 دقيقة) لأهم بند.
+   - تجميع المسودات والملفات الداعمة في قسم **الملفات**.
+
+3. **المراجعة والتحسين (المرحلة الثالثة)**
+   - قياس التقدم وتدوين الخلاصات في **المساحة الشخصية**.`;
+    }
+
+    if (mode === 'research') {
+      return `**ملخص مبدئي حول: ${topic}**
+
+- **الزاوية الأساسية:** ابدأ بتحديد المعيار الأهم للمقارنة (السرعة، التكلفة، الجودة، أو سهولة التوسع) قبل التوسع في التفاصيل.
+- **الاتجاه العملي:** الجمع بين البساطة في التجربة والاستقرار في التخزين يحقق أفضل نتيجة على الهاتف وسطح المكتب.
+- **متابعة مقترحة:** استخدم قسم **البحث** لاستعراض مقارنة منظمة، وأعد المحاولة لاحقاً عند عودة حصة Gemini.`;
+    }
+
+    if (mode === 'analyze') {
+      return `**إطار تحليل سريع لـ: ${topic}**
+
+- **الخلاصة الرئيسية:** ركّز على ثلاثة مؤشرات قابلة للقياس بدلاً من تشتيت الانتباه في تفاصيل ثانوية.
+- **المخاطر المحتملة:** تأكد من وضوح المسؤوليات والمواعيد الزمنية قبل الانتقال إلى التنفيذ الكامل.
+- **الخطوة التالية:** أرفق ملفاً نصياً أو CSV لإجراء تحليل فوري محلياً داخل ORBIT.`;
+    }
+
+    return `أهلاً بك. إليك إجابة سريعة حول **${topic}**:
+
+- **الفكرة الأساسية:** قسّم الهدف إلى خطوات صغيرة واضحة لتسريع الإنجاز وتقليل التشتيت.
+- **مقترح عملي:**
+  1. دوّن الهدف الرئيسي في جملة واحدة.
+  2. أضف أول مهمتين في قسم **المهام الذكية**.
+  3. احفظ الملاحظات المهمة في **المساحة الشخصية**.
+
+يمكنك متابعة المحادثة بشكل طبيعي، وسيعود ORBIT تلقائياً إلى **Gemini API** بمجرد توفر الحصة.`;
+  }
+
+  if (mode === 'plan') {
+    return `Here is a structured starter plan for **${topic}**:
+
+1. **Define Priorities (Phase 1)**
+   - Focus on a single measurable outcome first.
+   - Capture the top 3 concrete milestones inside **Smart Tasks**.
+
+2. **Focused Execution (Phase 2)**
+   - Protect one daily 60–90 minute deep-work block for core progress.
+   - Keep reference drafts together in **Files** for fast access.
+
+3. **Review & Refine (Phase 3)**
+   - Audit outcomes weekly and document key learnings in **Workspace Notes**.`;
+  }
+
+  if (mode === 'research') {
+    return `**Starter synthesis on: ${topic}**
+
+- **Core lens:** Compare options against the 2–3 criteria that actually change the decision (speed, reliability, maintainability).
+- **Practical takeaway:** Start with the leanest architecture that solves the primary workflow cleanly on mobile and desktop.
+- **Next step:** Retry in a moment once Gemini quota refreshes for a deeper live analysis.`;
+  }
+
+  if (mode === 'analyze') {
+    return `**Quick analytical framework for: ${topic}**
+
+- **Key signal:** Isolate the primary trend or bottleneck before addressing secondary details.
+- **Actionability:** Pair every observation with an owner, metric, and target date.
+- **Tip:** Attach a \`.csv\`, \`.md\`, or \`.json\` file to inspect real parsed metrics directly in ORBIT.`;
+  }
+
+  return `Here is a concise guide for **${topic}**:
+
+- **Start small and clear:** Define the single outcome you want before expanding scope.
+- **Suggested next steps:**
+  1. Summarize your goal in one crisp sentence.
+  2. Move the top action items into **Smart Tasks**.
+  3. Keep context saved in **Workspace Notes**.
+
+You can keep working seamlessly—ORBIT will automatically switch back to live **Gemini API** responses as soon as service is available.`;
+}
+
+interface VerifiedSource {
+  id: string;
+  title: string;
+  publisher: string;
+  year: string;
+  url: string;
+  snippet: string;
+  authors?: string[];
+  doi?: string;
+  sourceType: ResearchSourceType;
+  recency?: ResearchRecency;
+  evidenceTier?: EvidenceTier;
+  matchedSubtopics?: string[];
+  verified: boolean;
+  authorityScore: number;
+  isWikipedia?: boolean;
+  providers?: string[];
+  uncertainFields?: UncertainMetadataField[];
+}
+
+function isHistoricalOrFoundationalQuery(rawQuery: string): boolean {
+  return /(history|historical|origin|origins|foundational|seminal|classic|landmark|pioneering|evolution|timeline|early|retrospective|roots|19[5-9]\d|20[01]\d|تاريخ|تاريخي|تاريخية|تأسيسي|تأسيسية|جذور|نشأة|تطور|كلاسيكي|مبكر|قديم|ريادي|مرجعي قديم)/i.test(
+    rawQuery
+  );
+}
+
+function computeRecencyScore(yearStr: string, isHistoricalQuery: boolean): number {
+  if (!/^\d{4}$/.test(yearStr)) return 0;
+  const year = Number(yearStr);
+  if (isHistoricalQuery) {
+    // On historical/foundational queries, never penalize older scholarship.
+    if (year >= 1950 && year <= 2005) return 2.5;
+    if (year >= 2006 && year <= 2017) return 2.0;
+    if (year >= 2018 && year <= 2021) return 1.5;
+    if (year >= 2022 && year <= 2026) return 2.0;
+    return 0;
+  }
+  // On current research questions, strongly prioritize 2022-2026 scholarship
+  // while keeping older studies eligible (never rejecting by date alone).
+  if (year >= 2025 && year <= 2026) return 6.0;
+  if (year === 2024) return 5.2;
+  if (year >= 2022 && year <= 2023) return 4.5;
+  if (year >= 2018 && year <= 2021) return 1.5;
+  if (year >= 2010 && year <= 2017) return 0.5;
+  return 0;
+}
+
+function classifySourceRecency(
+  yearStr: string,
+  isHistoricalQuery: boolean,
+  markedFoundational = false
+): ResearchRecency | undefined {
+  if (!/^\d{4}$/.test(yearStr)) return undefined;
+  const year = Number(yearStr);
+  if (year >= 2022 && year <= 2026) return 'recent';
+  if (year >= 1950 && year < 2022) {
+    return markedFoundational || isHistoricalQuery ? 'foundational' : 'archive';
+  }
+  return undefined;
+}
+
+function classifyInstitution(url: string, publisher: string, fallback: ResearchSourceType): ResearchSourceType {
+  const lowerUrl = url.toLowerCase();
+  const combined = `${lowerUrl} ${publisher.toLowerCase()}`;
+  // PubMed, Europe PMC, and ERIC host peer-reviewed journals—preserve their journal/report fallback
+  // unless the publisher itself is an official intergovernmental or agency body.
+  if (/\b(unesco|oecd|world bank|worldbank|ilo\.org|international labour|imf\.org|nber\.org|brookings\.edu|who\.int|world health organization|unicef|undp|unesdoc|oecd-ilibrary|ec\.europa\.eu|europa\.eu|nist\.gov|nasa\.gov|bls\.gov|w3\.org)\b/.test(combined)) {
+    return 'institution';
+  }
+  if (/pubmed\.ncbi\.nlm\.nih\.gov|europepmc\.org|eric\.ed\.gov/.test(lowerUrl)) {
+    return fallback;
+  }
+  if (/\.gov(\/|$)|\.int(\/|$)|\.edu(\/|$)|\.ac\.[a-z]{2}(\/|$)/.test(lowerUrl)) {
+    return 'institution';
+  }
+  return fallback;
+}
+
+function isAcademicQueryText(rawQuery: string, scope: string): boolean {
+  if (scope === 'academic') return true;
+  return /(education|learning|school|university|student|teacher|curriculum|pedagog|literacy|classroom|instruction|research|study|studies|evidence|peer[- ]reviewed|journal|paper|meta[- ]analysis|systematic review|clinical|medical|scientific|unesco|oecd|ilo|world bank|imf|policy|theory|empirical|employment|unemployment|labor market|labour market|workforce|job displacement|automation|wage inequality|future of work|emerging careers|تعليم|تعلم|مدرس|جامع|طالب|طلاب|معلم|معلمين|مناهج|تربي|تربوي|دراسة|دراسات|بحث|أبحاث|علمي|أكاديمي|محكّم|محكم|دليل|أدلة|مقارنة|يونسكو|سريري|طبي|سوق العمل|الوظائف|العمالة|البطالة|الأجور|إزاحة الوظائف|الأتمتة|عدم المساواة|مستقبل العمل|مهن ناشئة|القوى العاملة)/i.test(
+    rawQuery
+  );
+}
+
+// Strict public-URL guard: rejects localhost, 127.0.0.1, private IPs, credentials, and malformed DOI links.
+function isSafeHttpUrl(raw: unknown): raw is string {
+  return isPublicHttpUrl(raw);
+}
+
+function stripHtmlTags(input: string): string {
+  return input
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#39;|&apos;|&#x27;|&#8217;|&#8216;/gi, "'")
+    .replace(/&#8220;|&#8221;/g, '"')
+    .replace(/&#8211;|&#8212;/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function decodeOpenAlexAbstract(inv: unknown): string {
+  if (!inv || typeof inv !== 'object') return '';
+  const words: string[] = [];
+  for (const [token, positions] of Object.entries(inv as Record<string, unknown>)) {
+    if (!Array.isArray(positions)) continue;
+    for (const pos of positions) {
+      if (typeof pos === 'number' && pos >= 0 && pos < 160) {
+        words[pos] = token;
+      }
+    }
+  }
+  return words.filter(Boolean).join(' ').slice(0, 320);
+}
+
+const EN_SEARCH_STOPWORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'but', 'of', 'for', 'to', 'in', 'on', 'at', 'by', 'with',
+  'from', 'as', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'about', 'into', 'over',
+  'compare', 'comparison', 'compared', 'vs', 'versus', 'between', 'what', 'why', 'how', 'when',
+  'where', 'which', 'who', 'best', 'top', 'good', 'better', 'should', 'can', 'could', 'would',
+  'does', 'do', 'did', 'tell', 'me', 'explain', 'analyze', 'analysis', 'research', 'overview',
+  'guide', 'pros', 'cons', 'differences', 'difference', 'impact', 'role', 'future', 'trends',
+  'practices', 'practice', 'strategies', 'strategy', 'approaches', 'adoption', 'using', 'used',
+  'solo', 'only', 'apps', 'app', 'tools', 'tool', 'modern', 'latest', 'new', 'current',
+]);
+
+const AR_SEARCH_STOPWORDS = new Set([
+  'في', 'من', 'على', 'إلى', 'عن', 'مع', 'بين', 'هو', 'هي', 'هم', 'هذا', 'هذه', 'ذلك', 'تلك',
+  'ما', 'ماذا', 'كيف', 'لماذا', 'متى', 'أين', 'هل', 'أي', 'قارن', 'مقارنة', 'المقارنة', 'أفضل',
+  'أهم', 'شرح', 'تحليل', 'بحث', 'ملخص', 'دراسة', 'حول', 'ضد', 'مقابل', 'أو', 'ثم', 'كل', 'بعض',
+  'التي', 'الذي', 'الذين', 'يكون', 'تكون', 'تأثير', 'دور', 'مستقبل', 'الفرق', 'فروقات', 'مميزات',
+  'عيوب', 'اعتماد', 'استخدام', 'طرق', 'ممارسات', 'تجربة', 'حديثة', 'جديدة', 'تطبيقات', 'لرواد',
+]);
+
+function normalizeArabicToken(token: string): string {
+  return token
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة$/g, 'ه')
+    .replace(/ى$/g, 'ي')
+    .replace(/^(وال|بال|فال|كال|لل|ال)/, '')
+    .trim();
+}
+
+function tokenizeKeywords(text: string): string[] {
+  const cleaned = text
+    .replace(/[?!؟.,;:()"'«»—–/\\]+/g, ' ')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return [];
+
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const rawTok of cleaned.split(' ')) {
+    const low = rawTok.toLowerCase();
+    if (low.length <= 1) continue;
+    if (EN_SEARCH_STOPWORDS.has(low) || AR_SEARCH_STOPWORDS.has(low)) continue;
+    if (/[\u0600-\u06FF]/.test(low)) {
+      const norm = normalizeArabicToken(low);
+      if (norm.length < 2 || AR_SEARCH_STOPWORDS.has(norm)) continue;
+      if (!seen.has(low)) {
+        seen.add(low);
+        result.push(low);
+      }
+    } else {
+      if (low.length < 2) continue;
+      if (!seen.has(low)) {
+        seen.add(low);
+        result.push(low);
+      }
+    }
+  }
+  return result;
+}
+
+function cleanSearchQuery(query: string): string {
+  const tokens = tokenizeKeywords(query);
+  if (tokens.length >= 2) return tokens.slice(0, 5).join(' ').slice(0, 80);
+  return query
+    .replace(/[?!؟.,;:()"'«»—–-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .slice(0, 4)
+    .join(' ')
+    .slice(0, 80);
+}
+
+function buildSearchQueries(rawQuery: string): string[] {
+  const queries: string[] = [];
+  const add = (q: string) => {
+    const clean = q.replace(/\s+/g, ' ').trim();
+    if (clean.length >= 3 && !queries.includes(clean)) {
+      queries.push(clean);
+    }
+  };
+
+  // Split comparison queries ("A vs B", "قارن بين A و B") so both sides retrieve relevant sources
+  const vsMatch = rawQuery.match(/\b(?:vs\.?|versus|compared to|مقابل|ضد)\b/i);
+  if (vsMatch && vsMatch.index !== undefined) {
+    const left = rawQuery.slice(0, vsMatch.index).replace(/\b(?:compare|comparison|قارن|المقارنة|بين)\b/gi, ' ');
+    const right = rawQuery.slice(vsMatch.index + vsMatch[0].length);
+    const leftTokens = tokenizeKeywords(left).slice(0, 3);
+    const rightTokens = tokenizeKeywords(right).slice(0, 3);
+    if (leftTokens.length > 0) add(leftTokens.join(' '));
+    if (rightTokens.length > 0) add(rightTokens.join(' '));
+  }
+
+  const allTokens = tokenizeKeywords(rawQuery);
+  if (allTokens.length > 0) {
+    add(allTokens.slice(0, 4).join(' '));
+    if (allTokens.length > 4) {
+      add(allTokens.slice(0, 2).join(' '));
+    }
+  } else {
+    add(cleanSearchQuery(rawQuery));
+  }
+
+  return queries.slice(0, 3);
+}
+
+function computeAuthorityScore(
+  url: string,
+  publisher: string,
+  sourceType: ResearchSourceType
+): number {
+  const lowerUrl = url.toLowerCase();
+  const lowerPub = publisher.toLowerCase();
+  let score =
+    sourceType === 'institution'
+      ? 9
+      : sourceType === 'peer_reviewed'
+      ? 8
+      : sourceType === 'preprint'
+      ? 6
+      : sourceType === 'web'
+      ? 2
+      : 1;
+
+  if (/\b(unesco|oecd|world bank|worldbank|ilo\.org|international labour|imf\.org|nber\.org|bls\.gov|unicef|who\.int|world health organization|unesdoc|oecd-ilibrary)\b/.test(`${lowerUrl} ${lowerPub}`)) {
+    score += 4;
+  }
+  if (/\b(doi\.org|europepmc\.org|pubmed\.ncbi\.nlm\.nih\.gov|ncbi\.nlm\.nih\.gov)\b/.test(lowerUrl)) {
+    score += 2;
+  }
+  if (/\.(gov|edu|int)(\/|$)|\.ac\.[a-z]{2}(\/|$)/.test(lowerUrl)) {
+    score += 3;
+  }
+  if (/(nature|science|lancet|nejm|ieee|acm|w3c|springer|elsevier|oxford|cambridge|wiley|taylor|sage|frontiers|journal|university|مجلة|جامعة|التربوية|البحوث)/.test(lowerPub)) {
+    score += 2;
+  }
+  if (/wikipedia\.org/.test(lowerUrl)) {
+    score = 0;
+  }
+  return score;
+}
+
+function scoreSourceRelevance(src: VerifiedSource, queryTokens: string[]): number {
+  if (queryTokens.length === 0) return 1;
+  const titleNorm = src.title.toLowerCase().replace(/[-_]+/g, ' ');
+  const snippetNorm = src.snippet.toLowerCase().replace(/[-_]+/g, ' ');
+  const arTitle = normalizeArabicToken(titleNorm);
+  const arSnippet = normalizeArabicToken(snippetNorm);
+
+  let matchedCount = 0;
+  let score = 0;
+
+  for (const tok of queryTokens) {
+    const isAr = /[\u0600-\u06FF]/.test(tok);
+    const probe = isAr ? normalizeArabicToken(tok) : tok.toLowerCase();
+    if (probe.length < 3) continue;
+
+    // Simple English stem fallback (e.g. "workspaces" -> "workspace", "diagnostics" -> "diagnostic")
+    const stems = !isAr && probe.length >= 5
+      ? [probe, probe.replace(/(ies)$/i, 'y'), probe.replace(/(es|s)$/i, '')]
+      : [probe];
+
+    const titleHit = stems.some((st) =>
+      st.length >= 3 && (isAr ? arTitle.includes(st) || titleNorm.includes(tok) : titleNorm.includes(st))
+    );
+    const snippetHit = stems.some((st) =>
+      st.length >= 3 && (isAr ? arSnippet.includes(st) || snippetNorm.includes(tok) : snippetNorm.includes(st))
+    );
+
+    if (titleHit) {
+      matchedCount += 1;
+      score += 4;
+    } else if (snippetHit) {
+      matchedCount += 1;
+      score += 1.5;
+    }
+  }
+
+  // Require at least 2 distinct keyword hits for 3+ token queries so single-keyword accidents
+  // (e.g. matching only "pedagogy" on a fictional protocol query) are rejected as unrelated.
+  if (matchedCount === 0) return 0;
+  if (queryTokens.length >= 3 && matchedCount < 2) return 0;
+  if (queryTokens.length >= 4 && score < 3) return 0;
+  return score;
+}
+
+function extractInteractionText(interaction: unknown): string {
+  if (!interaction || typeof interaction !== 'object') return '';
+  const direct = (interaction as { output_text?: unknown }).output_text;
+  if (typeof direct === 'string' && direct.trim()) return direct.trim();
+
+  const outputs = (interaction as { outputs?: unknown }).outputs;
+  if (Array.isArray(outputs)) {
+    const parts: string[] = [];
+    for (const item of outputs) {
+      if (item && typeof item === 'object' && typeof (item as { text?: unknown }).text === 'string') {
+        parts.push((item as { text: string }).text);
+      }
+    }
+    if (parts.length > 0) return parts.join('\n').trim();
+  }
+
+  const steps = (interaction as { steps?: unknown }).steps;
+  if (Array.isArray(steps)) {
+    const parts: string[] = [];
+    for (const step of steps) {
+      if (!step || typeof step !== 'object') continue;
+      const content = (step as { content?: unknown }).content;
+      if (!Array.isArray(content)) continue;
+      for (const c of content) {
+        if (c && typeof c === 'object' && (c as { type?: unknown }).type === 'text' && typeof (c as { text?: unknown }).text === 'string') {
+          parts.push((c as { text: string }).text);
+        }
+      }
+    }
+    if (parts.length > 0) return parts.join('\n').trim();
+  }
+
+  return '';
+}
+
+function normalizeComparisonRows(
+  raw: unknown
+): Array<{ dimension: string; primaryOption: string; alternativeOption: string; note: string }> {
+  if (!Array.isArray(raw)) return [];
+  const rows: Array<{ dimension: string; primaryOption: string; alternativeOption: string; note: string }> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const dimension = String(obj.dimension ?? '').trim();
+    const primaryOption = String(obj.primaryOption ?? '').trim();
+    const alternativeOption = String(obj.alternativeOption ?? '').trim();
+    const note = String(obj.note ?? '').trim();
+    if (!dimension && !primaryOption && !alternativeOption) continue;
+    rows.push({
+      dimension: dimension || '—',
+      primaryOption: primaryOption || '—',
+      alternativeOption: alternativeOption || '—',
+      note,
+    });
+  }
+  return rows;
+}
+
+async function fetchJsonWithTimeout(url: string, timeoutMs = 4500): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'ORBIT-Research/1.0' },
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchTextWithTimeout(url: string, timeoutMs = 4500): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'ORBIT-Research/1.0' },
+    });
+    if (!res.ok) return null;
+    return await res.text();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchWikipediaSources(
+  query: string,
+  useArabic: boolean,
+  limit: number
+): Promise<VerifiedSource[]> {
+  const host = useArabic ? 'ar.wikipedia.org' : 'en.wikipedia.org';
+  const url = `https://${host}/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+    query
+  )}&srlimit=${limit}&format=json&origin=*`;
+  const data = (await fetchJsonWithTimeout(url)) as {
+    query?: {
+      search?: Array<{ title?: string; snippet?: string; timestamp?: string }>;
+    };
+  } | null;
+  const items = Array.isArray(data?.query?.search) ? data!.query!.search! : [];
+  const results: VerifiedSource[] = [];
+  for (const item of items) {
+    const title = typeof item.title === 'string' ? item.title.trim() : '';
+    if (!title) continue;
+    const wikiUrl = `https://${host}/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}`;
+    const yearMatch = typeof item.timestamp === 'string' ? item.timestamp.slice(0, 4) : '';
+    results.push({
+      id: `src-${randomUUID()}`,
+      title,
+      publisher: useArabic ? 'ويكيبيديا' : 'Wikipedia',
+      year: /^\d{4}$/.test(yearMatch) ? yearMatch : String(new Date().getFullYear()),
+      url: wikiUrl,
+      snippet: stripHtmlTags(item.snippet || '').slice(0, 320),
+      sourceType: 'encyclopedia',
+      verified: true,
+      authorityScore: 1,
+      isWikipedia: true,
+    });
+  }
+  return results;
+}
+
+async function fetchOpenAlexSources(query: string, limit: number): Promise<VerifiedSource[]> {
+  const url = `https://api.openalex.org/works?search=${encodeURIComponent(
+    query
+  )}&per-page=${limit}&sort=relevance_score:desc`;
+  const data = (await fetchJsonWithTimeout(url)) as {
+    results?: Array<{
+      id?: string;
+      doi?: string;
+      type?: string;
+      title?: string;
+      publication_year?: number;
+      abstract_inverted_index?: Record<string, number[]>;
+      authorships?: Array<{
+        author?: { display_name?: string };
+      }>;
+      primary_location?: {
+        landing_page_url?: string;
+        source?: { display_name?: string; type?: string };
+      };
+    }>;
+  } | null;
+  const items = Array.isArray(data?.results) ? data!.results! : [];
+  const results: VerifiedSource[] = [];
+  for (const item of items) {
+    const title = typeof item.title === 'string' ? item.title.trim() : '';
+    if (!title) continue;
+    const doi = normalizeDoi(item.doi);
+    const candidateUrl = doi ? `https://doi.org/${doi}` : item.primary_location?.landing_page_url || item.id;
+    if (!isSafeHttpUrl(candidateUrl)) continue;
+    const publisher = item.primary_location?.source?.display_name?.trim() || 'OpenAlex';
+    const rawAuthors = Array.isArray(item.authorships)
+      ? item.authorships
+          .map((a) => (typeof a?.author?.display_name === 'string' ? a.author.display_name.trim() : ''))
+          .filter(Boolean)
+      : [];
+    const authors =
+      rawAuthors.length > 4 ? [...rawAuthors.slice(0, 4), 'et al.'] : rawAuthors;
+    const oaType = (item.type || '').toLowerCase();
+    const srcVenueType = (item.primary_location?.source?.type || '').toLowerCase();
+    const baseType: ResearchSourceType =
+      oaType === 'preprint' || srcVenueType === 'repository'
+        ? 'preprint'
+        : oaType === 'report' || srcVenueType === 'other'
+        ? 'institution'
+        : srcVenueType === 'journal' ||
+          srcVenueType === 'conference' ||
+          srcVenueType === 'book series' ||
+          srcVenueType === 'ebook platform' ||
+          oaType === 'article' ||
+          oaType === 'review' ||
+          oaType === 'book-chapter' ||
+          oaType === 'book' ||
+          oaType === 'proceedings-article' ||
+          oaType === 'conference-paper' ||
+          Boolean(doi)
+        ? 'peer_reviewed'
+        : 'web';
+    const sourceType = classifyInstitution(candidateUrl, publisher, baseType);
+    const yearStr = item.publication_year ? String(item.publication_year) : 'N/A';
+    const candidate: VerifiedSource = {
+      id: `src-${randomUUID()}`,
+      title,
+      publisher,
+      year: isValidPubYear(yearStr) ? yearStr : 'N/A',
+      url: candidateUrl,
+      snippet: decodeOpenAlexAbstract(item.abstract_inverted_index),
+      authors: authors.length > 0 ? authors : undefined,
+      doi,
+      sourceType,
+      verified: true,
+      authorityScore: computeAuthorityScore(candidateUrl, publisher, sourceType),
+    };
+    if (verifySourceRecord(candidate)) {
+      results.push(candidate);
+    }
+  }
+  return results;
+}
+
+async function fetchEuropePmcSources(query: string, limit: number): Promise<VerifiedSource[]> {
+  const url = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(
+    query
+  )}&format=json&pageSize=${limit}`;
+  const data = (await fetchJsonWithTimeout(url)) as {
+    resultList?: {
+      result?: Array<{
+        title?: string;
+        authorString?: string;
+        journalTitle?: string;
+        pubYear?: string;
+        doi?: string;
+        pmid?: string;
+        pmcid?: string;
+        abstractText?: string;
+      }>;
+    };
+  } | null;
+  const items = Array.isArray(data?.resultList?.result) ? data!.resultList!.result! : [];
+  const results: VerifiedSource[] = [];
+  for (const item of items) {
+    const title = typeof item.title === 'string' ? stripHtmlTags(item.title).replace(/\.$/, '') : '';
+    if (!title) continue;
+    const doi = normalizeDoi(item.doi);
+    const candidateUrl = doi
+      ? `https://doi.org/${doi}`
+      : item.pmcid
+      ? `https://europepmc.org/article/PMC/${item.pmcid}`
+      : item.pmid
+      ? `https://europepmc.org/article/MED/${item.pmid}`
+      : '';
+    if (!isSafeHttpUrl(candidateUrl)) continue;
+    const publisher = item.journalTitle?.trim() || 'Europe PMC';
+    const rawAuthors = typeof item.authorString === 'string'
+      ? item.authorString.split(',').map((a) => a.trim().replace(/\.$/, '')).filter(Boolean)
+      : [];
+    const authors = rawAuthors.length > 4 ? [...rawAuthors.slice(0, 4), 'et al.'] : rawAuthors;
+    const yearStr = item.pubYear && isValidPubYear(item.pubYear) ? item.pubYear : 'N/A';
+    const sourceType = classifyInstitution(candidateUrl, publisher, 'peer_reviewed');
+    const candidate: VerifiedSource = {
+      id: `src-${randomUUID()}`,
+      title,
+      publisher,
+      year: yearStr,
+      url: candidateUrl,
+      snippet: stripHtmlTags(item.abstractText || '').slice(0, 320),
+      authors: authors.length > 0 ? authors : undefined,
+      doi,
+      sourceType,
+      verified: true,
+      authorityScore: computeAuthorityScore(candidateUrl, publisher, sourceType) + 1,
+    };
+    if (verifySourceRecord(candidate)) {
+      results.push(candidate);
+    }
+  }
+  return results;
+}
+
+async function fetchArxivSources(query: string, limit: number): Promise<VerifiedSource[]> {
+  const url = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(
+    query
+  )}&max_results=${limit}`;
+  const xml = await fetchTextWithTimeout(url);
+  if (!xml) return [];
+  const entries = xml.split('<entry>').slice(1);
+  const results: VerifiedSource[] = [];
+  for (const entry of entries) {
+    const idMatch = entry.match(/<id>([\s\S]*?)<\/id>/i);
+    const titleMatch = entry.match(/<title>([\s\S]*?)<\/title>/i);
+    const summaryMatch = entry.match(/<summary>([\s\S]*?)<\/summary>/i);
+    const pubMatch = entry.match(/<published>(\d{4})/i);
+    const authorMatches = Array.from(entry.matchAll(/<author>\s*<name>([\s\S]*?)<\/name>/gi))
+      .map((m) => stripHtmlTags(m[1] || ''))
+      .filter(Boolean);
+    const authors = authorMatches.length > 4 ? [...authorMatches.slice(0, 4), 'et al.'] : authorMatches;
+    const rawId = idMatch?.[1]?.trim().replace(/^http:/i, 'https:') ?? '';
+    const title = stripHtmlTags(titleMatch?.[1] ?? '');
+    if (!title || !isSafeHttpUrl(rawId)) continue;
+    const candidate: VerifiedSource = {
+      id: `src-${randomUUID()}`,
+      title,
+      publisher: 'arXiv',
+      year: pubMatch?.[1] && isValidPubYear(pubMatch[1]) ? pubMatch[1] : 'N/A',
+      url: rawId,
+      snippet: stripHtmlTags(summaryMatch?.[1] ?? '').slice(0, 320),
+      authors: authors.length > 0 ? authors : undefined,
+      sourceType: 'preprint',
+      verified: true,
+      authorityScore: computeAuthorityScore(rawId, 'arXiv', 'preprint'),
+    };
+    if (verifySourceRecord(candidate)) {
+      results.push(candidate);
+    }
+  }
+  return results;
+}
+
+async function fetchHnSources(query: string, limit: number): Promise<VerifiedSource[]> {
+  const url = `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(
+    query
+  )}&hitsPerPage=${limit}&tags=story`;
+  const data = (await fetchJsonWithTimeout(url)) as {
+    hits?: Array<{ title?: string; url?: string; created_at?: string }>;
+  } | null;
+  const hits = Array.isArray(data?.hits) ? data!.hits! : [];
+  const results: VerifiedSource[] = [];
+  for (const hit of hits) {
+    const title = typeof hit.title === 'string' ? hit.title.trim() : '';
+    if (!title || !isSafeHttpUrl(hit.url)) continue;
+    let publisher = 'Web Article';
+    try {
+      publisher = new URL(hit.url).hostname.replace(/^www\./, '');
+    } catch {
+      // keep default
+    }
+    const yearMatch = typeof hit.created_at === 'string' ? hit.created_at.slice(0, 4) : '';
+    const sourceType = classifyInstitution(hit.url, publisher, 'web');
+    const candidate: VerifiedSource = {
+      id: `src-${randomUUID()}`,
+      title,
+      publisher,
+      year: isValidPubYear(yearMatch) ? yearMatch : 'N/A',
+      url: hit.url,
+      snippet: '',
+      sourceType,
+      verified: true,
+      authorityScore: computeAuthorityScore(hit.url, publisher, sourceType),
+    };
+    if (verifySourceRecord(candidate)) {
+      results.push(candidate);
+    }
+  }
+  return results;
+}
+
+let openAlexCooldownUntil = 0;
+
+interface ProviderFetchResult {
+  provider: string;
+  status: 'ok' | 'rate_limited' | 'error' | 'empty';
+  items: VerifiedSource[];
+  invalidCount: number;
+}
+
+interface SourceTypeBuckets {
+  total: number;
+  peer_reviewed: number;
+  institution: number;
+  preprint: number;
+  encyclopedia: number;
+  web: number;
+}
+
+interface SourceDiagnostics {
+  discoveredTotal: number;
+  found: SourceTypeBuckets;
+  accepted: SourceTypeBuckets;
+  rejected: {
+    total: number;
+    unrelated: number;
+    lowQualityOrWiki: number;
+    invalidMetadata: number;
+    duplicate: number;
+  };
+  providers: Array<{
+    name: string;
+    status: 'ok' | 'rate_limited' | 'error' | 'empty';
+    count: number;
+  }>;
+  queriesTried: string[];
+  academicEvidenceSufficient: boolean;
+}
+
+function emptyBuckets(): SourceTypeBuckets {
+  return { total: 0, peer_reviewed: 0, institution: 0, preprint: 0, encyclopedia: 0, web: 0 };
+}
+
+function bumpBucket(buckets: SourceTypeBuckets, type: ResearchSourceType): void {
+  buckets.total += 1;
+  buckets[type] += 1;
+}
+
+function expandAcademicQueries(rawQuery: string, replyInArabic: boolean): { primary: string[]; secondary: string[]; englishBridge: string[] } {
+  const base = buildSearchQueries(rawQuery);
+  const fullClean = rawQuery
+    .replace(/[?!؟.,;:()"'«»—–/\\]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 110);
+  const primary: string[] = [];
+  const secondary: string[] = [];
+  const englishBridge: string[] = [];
+
+  const pushUnique = (arr: string[], q: string) => {
+    const clean = q.replace(/\s+/g, ' ').trim();
+    if (clean.length >= 3 && !arr.includes(clean)) arr.push(clean);
+  };
+
+  // Start with the focused full-topic tokens (never drop core topic terms)
+  const keywords = tokenizeKeywords(rawQuery);
+  if (keywords.length >= 2) {
+    pushUnique(primary, keywords.slice(0, 6).join(' '));
+  } else if (fullClean.length >= 3) {
+    pushUnique(primary, fullClean);
+  }
+  for (const q of base) {
+    pushUnique(primary, q);
+  }
+
+  const lower = rawQuery.toLowerCase();
+  const domain = detectResearchDomain(rawQuery, 'all');
+  const hasEdu = domain.isEducationFocus;
+  const hasLabor = domain.isEmploymentFocus;
+  const hasAi = /(artificial intelligence|\bai\b|generative|chatgpt|llm|intelligent tutoring|adaptive learning|automation|ذكاء|اصطناعي|تعلم آلي|تطبيقات الذكاء|الأتمتة)/i.test(rawQuery);
+  const hasTraditional = /(traditional|conventional|face[- ]to[- ]face|in[- ]person|lecture|تقليدي|حضوري|مباشر)/i.test(rawQuery);
+  const hasHealth = /(health|medical|clinical|patient|disease|therapy|صحة|طبي|سريري|علاج|مرض)/i.test(rawQuery);
+  const hasClimate = /(climate|renewable|solar|energy|sustainability|carbon|مناخ|طاقة|متجدد|استدامة|شمسية)/i.test(rawQuery);
+  const hasEcon = /(econom|market|productivity|policy|enterprise|اقتصاد|سوق|إنتاجية|سياسة|شركات)/i.test(rawQuery);
+
+  if (hasLabor) {
+    if (replyInArabic) {
+      pushUnique(secondary, hasAi ? 'الذكاء الاصطناعي سوق العمل التوظيف' : 'سوق العمل التوظيف الأجور');
+      pushUnique(secondary, 'إزاحة الوظائف الأتمتة عدم المساواة');
+      pushUnique(englishBridge, hasAi ? 'artificial intelligence job displacement labor market wages' : 'labor market employment wage inequality');
+      pushUnique(englishBridge, hasAi ? 'automation emerging careers workforce inequality OECD ILO' : 'future of work workforce employment statistics');
+    } else {
+      pushUnique(secondary, hasAi ? 'artificial intelligence job displacement labor market' : 'labor market employment inequality wages');
+      pushUnique(secondary, hasAi ? 'AI automation wage inequality emerging occupations' : 'workforce emerging careers economic analysis');
+      pushUnique(secondary, 'future of work labor market OECD ILO');
+      pushUnique(englishBridge, hasAi ? 'artificial intelligence employment labor market' : 'employment labor market workforce');
+    }
+  } else if (hasAi && hasEdu) {
+    if (replyInArabic) {
+      pushUnique(secondary, 'الذكاء الاصطناعي التعليم');
+      pushUnique(secondary, 'تطبيقات الذكاء الاصطناعي التعليم العالي');
+      pushUnique(secondary, 'الذكاء الاصطناعي التربية والتعليم');
+      pushUnique(englishBridge, 'artificial intelligence education classroom learning');
+      pushUnique(englishBridge, 'AI adaptive learning traditional instruction UNESCO OECD');
+    } else {
+      pushUnique(secondary, 'artificial intelligence education learning outcomes');
+      pushUnique(secondary, 'intelligent tutoring adaptive learning traditional classroom');
+      pushUnique(secondary, 'artificial intelligence education UNESCO OECD');
+      pushUnique(englishBridge, 'artificial intelligence education classroom');
+    }
+  } else if (hasEdu) {
+    if (replyInArabic) {
+      pushUnique(secondary, 'التعليم والتعلم المناهج');
+      pushUnique(englishBridge, hasTraditional ? 'traditional classroom instruction learning outcomes' : 'education pedagogy learning outcomes UNESCO OECD');
+    } else {
+      pushUnique(secondary, 'pedagogy classroom instruction empirical study');
+      pushUnique(secondary, 'education learning outcomes UNESCO OECD');
+    }
+  }
+
+  if (hasHealth) {
+    pushUnique(secondary, replyInArabic ? 'دراسة سريرية صحة علاج' : 'clinical systematic review evidence outcomes');
+    if (replyInArabic) pushUnique(englishBridge, 'clinical medical systematic review');
+  }
+  if (hasClimate) {
+    pushUnique(secondary, replyInArabic ? 'الطاقة المتجددة الاستدامة' : 'renewable energy sustainability peer reviewed');
+    if (replyInArabic) pushUnique(englishBridge, 'renewable energy climate sustainability');
+  }
+  if (hasEcon && !hasLabor) {
+    pushUnique(secondary, replyInArabic ? 'سياسات اقتصادية إنتاجية' : 'economic policy empirical analysis OECD');
+  }
+
+  // Ensure englishBridge never duplicates primary for non-Arabic queries
+  if (!replyInArabic) {
+    for (const q of primary) {
+      if (q.length >= 6 && englishBridge.length < 2) pushUnique(englishBridge, q);
+    }
+  } else if (englishBridge.length === 0 && !/[\u0600-\u06FF]/.test(lower)) {
+    pushUnique(englishBridge, keywords.slice(0, 4).join(' '));
+  }
+
+  return {
+    primary: primary.slice(0, 3),
+    secondary: secondary.slice(0, 3),
+    englishBridge: englishBridge.slice(0, 2),
+  };
+}
+
+async function fetchWithStatus(
+  url: string,
+  timeoutMs = 5000
+): Promise<{ status: number; text: string | null }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'ORBIT-Research/1.0 (mailto:research@orbit.app)' },
+    });
+    if (!res.ok) {
+      return { status: res.status, text: null };
+    }
+    return { status: res.status, text: await res.text() };
+  } catch {
+    return { status: 0, text: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchOpenAlexProvider(query: string, limit: number): Promise<ProviderFetchResult> {
+  if (Date.now() < openAlexCooldownUntil) {
+    return { provider: 'OpenAlex', status: 'rate_limited', items: [], invalidCount: 0 };
+  }
+  const url = `https://api.openalex.org/works?search=${encodeURIComponent(
+    query
+  )}&per-page=${limit}&sort=relevance_score:desc`;
+  const resp = await fetchWithStatus(url, 4500);
+  if (resp.status === 429) {
+    openAlexCooldownUntil = Date.now() + 60_000;
+    return { provider: 'OpenAlex', status: 'rate_limited', items: [], invalidCount: 0 };
+  }
+  if (!resp.text) {
+    return { provider: 'OpenAlex', status: 'error', items: [], invalidCount: 0 };
+  }
+  let data: {
+    results?: Array<{
+      id?: string;
+      doi?: string;
+      type?: string;
+      title?: string;
+      publication_year?: number;
+      abstract_inverted_index?: Record<string, number[]>;
+      authorships?: Array<{ author?: { display_name?: string } }>;
+      primary_location?: {
+        landing_page_url?: string;
+        source?: { display_name?: string; type?: string };
+      };
+    }>;
+  } | null = null;
+  try {
+    data = JSON.parse(resp.text);
+  } catch {
+    return { provider: 'OpenAlex', status: 'error', items: [], invalidCount: 0 };
+  }
+  const items = Array.isArray(data?.results) ? data!.results! : [];
+  const results: VerifiedSource[] = [];
+  let invalidCount = 0;
+  for (const item of items) {
+    const title = typeof item.title === 'string' ? stripHtmlTags(item.title) : '';
+    const doi = normalizeDoi(item.doi);
+    const candidateUrl = doi ? `https://doi.org/${doi}` : item.primary_location?.landing_page_url || item.id || '';
+    if (!title || !isSafeHttpUrl(candidateUrl)) {
+      invalidCount += 1;
+      continue;
+    }
+    const publisher = item.primary_location?.source?.display_name?.trim() || 'OpenAlex';
+    const rawAuthors = Array.isArray(item.authorships)
+      ? item.authorships
+          .map((a) => (typeof a?.author?.display_name === 'string' ? a.author.display_name.trim() : ''))
+          .filter(Boolean)
+      : [];
+    const authors = rawAuthors.length > 4 ? [...rawAuthors.slice(0, 4), 'et al.'] : rawAuthors;
+    const oaType = (item.type || '').toLowerCase();
+    const srcVenueType = (item.primary_location?.source?.type || '').toLowerCase();
+    const baseType: ResearchSourceType =
+      oaType === 'preprint' || srcVenueType === 'repository'
+        ? 'preprint'
+        : oaType === 'report' || srcVenueType === 'other'
+        ? 'institution'
+        : srcVenueType === 'journal' ||
+          srcVenueType === 'conference' ||
+          srcVenueType === 'book series' ||
+          srcVenueType === 'ebook platform' ||
+          oaType === 'article' ||
+          oaType === 'review' ||
+          oaType === 'book-chapter' ||
+          oaType === 'book' ||
+          oaType === 'proceedings-article' ||
+          oaType === 'conference-paper' ||
+          Boolean(doi)
+        ? 'peer_reviewed'
+        : 'web';
+    const sourceType = classifyInstitution(candidateUrl, publisher, baseType);
+    const yearStr = item.publication_year ? String(item.publication_year) : 'N/A';
+    const candidate: VerifiedSource = {
+      id: `src-${randomUUID()}`,
+      title,
+      publisher,
+      year: isValidPubYear(yearStr) ? yearStr : 'N/A',
+      url: candidateUrl,
+      snippet: decodeOpenAlexAbstract(item.abstract_inverted_index),
+      authors: authors.length > 0 ? authors : undefined,
+      doi,
+      sourceType,
+      verified: true,
+      authorityScore: computeAuthorityScore(candidateUrl, publisher, sourceType),
+    };
+    if (verifySourceRecord(candidate)) {
+      results.push(candidate);
+    } else {
+      invalidCount += 1;
+    }
+  }
+  return {
+    provider: 'OpenAlex',
+    status: results.length > 0 ? 'ok' : 'empty',
+    items: results,
+    invalidCount,
+  };
+}
+
+async function fetchDoajProvider(query: string, limit: number): Promise<ProviderFetchResult> {
+  const url = `https://doaj.org/api/search/articles/${encodeURIComponent(query)}?pageSize=${limit}`;
+  const resp = await fetchWithStatus(url, 5500);
+  if (resp.status === 429) {
+    return { provider: 'DOAJ', status: 'rate_limited', items: [], invalidCount: 0 };
+  }
+  if (!resp.text) {
+    return { provider: 'DOAJ', status: 'error', items: [], invalidCount: 0 };
+  }
+  let data: {
+    results?: Array<{
+      bibjson?: {
+        title?: string;
+        abstract?: string;
+        year?: string;
+        author?: Array<{ name?: string }>;
+        journal?: { title?: string; publisher?: string };
+        identifier?: Array<{ id?: string; type?: string }>;
+        link?: Array<{ url?: string; type?: string }>;
+      };
+    }>;
+  } | null = null;
+  try {
+    data = JSON.parse(resp.text);
+  } catch {
+    return { provider: 'DOAJ', status: 'error', items: [], invalidCount: 0 };
+  }
+  const items = Array.isArray(data?.results) ? data!.results! : [];
+  const results: VerifiedSource[] = [];
+  let invalidCount = 0;
+  for (const item of items) {
+    const b = item.bibjson;
+    if (!b) {
+      invalidCount += 1;
+      continue;
+    }
+    const title = typeof b.title === 'string' ? stripHtmlTags(b.title) : '';
+    const doiObj = Array.isArray(b.identifier)
+      ? b.identifier.find((id) => (id?.type || '').toLowerCase() === 'doi')
+      : undefined;
+    const doi = normalizeDoi(doiObj?.id);
+    const fulltextUrl = Array.isArray(b.link)
+      ? b.link.find((l) => isSafeHttpUrl(l?.url))?.url
+      : undefined;
+    const candidateUrl = doi ? `https://doi.org/${doi}` : fulltextUrl || '';
+    if (!title || !isSafeHttpUrl(candidateUrl)) {
+      invalidCount += 1;
+      continue;
+    }
+    const publisher = (b.journal?.title || b.journal?.publisher || 'DOAJ Journal').trim();
+    const rawAuthors = Array.isArray(b.author)
+      ? b.author.map((a) => (typeof a?.name === 'string' ? stripHtmlTags(a.name) : '')).filter(Boolean)
+      : [];
+    const authors = rawAuthors.length > 4 ? [...rawAuthors.slice(0, 4), 'et al.'] : rawAuthors;
+    const yearStr = typeof b.year === 'string' && isValidPubYear(b.year.trim()) ? b.year.trim() : 'N/A';
+    const sourceType = classifyInstitution(candidateUrl, `${publisher} ${b.journal?.publisher || ''}`, 'peer_reviewed');
+    const candidate: VerifiedSource = {
+      id: `src-${randomUUID()}`,
+      title,
+      publisher,
+      year: yearStr,
+      url: candidateUrl,
+      snippet: stripHtmlTags(b.abstract || '').slice(0, 320),
+      authors: authors.length > 0 ? authors : undefined,
+      doi,
+      sourceType,
+      verified: true,
+      authorityScore: computeAuthorityScore(candidateUrl, publisher, sourceType) + 1,
+    };
+    if (verifySourceRecord(candidate)) {
+      results.push(candidate);
+    } else {
+      invalidCount += 1;
+    }
+  }
+  return {
+    provider: 'DOAJ',
+    status: results.length > 0 ? 'ok' : 'empty',
+    items: results,
+    invalidCount,
+  };
+}
+
+async function fetchEricProvider(query: string, limit: number): Promise<ProviderFetchResult> {
+  const url = `https://api.ies.ed.gov/eric/?search=${encodeURIComponent(
+    query
+  )}&format=json&rows=${limit}&fields=id,title,author,publicationdateyear,source,publisher,description,url,peerreviewed,publicationtype`;
+  const resp = await fetchWithStatus(url, 5500);
+  if (resp.status === 429) {
+    return { provider: 'ERIC', status: 'rate_limited', items: [], invalidCount: 0 };
+  }
+  if (!resp.text) {
+    return { provider: 'ERIC', status: 'error', items: [], invalidCount: 0 };
+  }
+  let data: {
+    response?: {
+      docs?: Array<{
+        id?: string;
+        title?: string;
+        author?: string[];
+        publicationdateyear?: number | string;
+        source?: string;
+        publisher?: string;
+        description?: string;
+        url?: string;
+        peerreviewed?: string;
+        publicationtype?: string[];
+      }>;
+    };
+  } | null = null;
+  try {
+    data = JSON.parse(resp.text);
+  } catch {
+    return { provider: 'ERIC', status: 'error', items: [], invalidCount: 0 };
+  }
+  const items = Array.isArray(data?.response?.docs) ? data!.response!.docs! : [];
+  const results: VerifiedSource[] = [];
+  let invalidCount = 0;
+  for (const item of items) {
+    const title = typeof item.title === 'string' ? stripHtmlTags(item.title) : '';
+    const ericId = typeof item.id === 'string' ? item.id.trim() : '';
+    const doi = normalizeDoi(item.url);
+    const rawCandidateUrl = doi
+      ? `https://doi.org/${doi}`
+      : isSafeHttpUrl(item.url)
+      ? item.url.replace(/^http:\/\//i, (m) => (/doi\.org|eric\.ed\.gov/i.test(item.url || '') ? 'https://' : m))
+      : ericId
+      ? `https://eric.ed.gov/?id=${encodeURIComponent(ericId)}`
+      : '';
+    if (!title || !isSafeHttpUrl(rawCandidateUrl)) {
+      invalidCount += 1;
+      continue;
+    }
+    const candidateUrl = rawCandidateUrl;
+    const rawPub = (item.source || item.publisher || 'ERIC (U.S. Dept. of Education)').trim();
+    const publisher = stripHtmlTags(rawPub.split('.')[0] || rawPub).slice(0, 120);
+    const rawAuthors = Array.isArray(item.author)
+      ? item.author.map((a) => stripHtmlTags(String(a))).filter(Boolean)
+      : [];
+    const authors = rawAuthors.length > 4 ? [...rawAuthors.slice(0, 4), 'et al.'] : rawAuthors;
+    const yearStr = item.publicationdateyear ? String(item.publicationdateyear).trim() : 'N/A';
+    const pubTypes = Array.isArray(item.publicationtype)
+      ? item.publicationtype.join(' ').toLowerCase()
+      : '';
+    const baseType: ResearchSourceType =
+      item.peerreviewed === 'T' || pubTypes.includes('journal')
+        ? 'peer_reviewed'
+        : pubTypes.includes('report') || pubTypes.includes('guide') || pubTypes.includes('official')
+        ? 'institution'
+        : 'institution';
+    const sourceType = classifyInstitution(candidateUrl, `${publisher} ${item.publisher || ''}`, baseType);
+    const candidate: VerifiedSource = {
+      id: `src-${randomUUID()}`,
+      title,
+      publisher,
+      year: isValidPubYear(yearStr) ? yearStr : 'N/A',
+      url: candidateUrl,
+      snippet: stripHtmlTags(item.description || '').slice(0, 320),
+      authors: authors.length > 0 ? authors : undefined,
+      doi,
+      sourceType,
+      verified: true,
+      authorityScore: computeAuthorityScore(candidateUrl, publisher, sourceType) + (item.peerreviewed === 'T' ? 2 : 1),
+    };
+    if (verifySourceRecord(candidate)) {
+      results.push(candidate);
+    } else {
+      invalidCount += 1;
+    }
+  }
+  return {
+    provider: 'ERIC',
+    status: results.length > 0 ? 'ok' : 'empty',
+    items: results,
+    invalidCount,
+  };
+}
+
+async function fetchSemanticScholarProvider(query: string, limit: number): Promise<ProviderFetchResult> {
+  const url = `https://api.semanticscholar.org/graph/v1/paper/search?query=${encodeURIComponent(
+    query
+  )}&limit=${limit}&fields=title,authors,year,venue,abstract,externalIds,url,publicationTypes`;
+  const resp = await fetchWithStatus(url, 5000);
+  if (resp.status === 429) {
+    return { provider: 'Semantic Scholar', status: 'rate_limited', items: [], invalidCount: 0 };
+  }
+  if (!resp.text) {
+    return { provider: 'Semantic Scholar', status: 'error', items: [], invalidCount: 0 };
+  }
+  let data: {
+    data?: Array<{
+      title?: string;
+      year?: number;
+      venue?: string;
+      abstract?: string;
+      url?: string;
+      authors?: Array<{ name?: string }>;
+      externalIds?: { DOI?: string; ArXiv?: string };
+      publicationTypes?: string[];
+    }>;
+  } | null = null;
+  try {
+    data = JSON.parse(resp.text);
+  } catch {
+    return { provider: 'Semantic Scholar', status: 'error', items: [], invalidCount: 0 };
+  }
+  const items = Array.isArray(data?.data) ? data!.data! : [];
+  const results: VerifiedSource[] = [];
+  let invalidCount = 0;
+  for (const item of items) {
+    const title = typeof item.title === 'string' ? stripHtmlTags(item.title) : '';
+    const doi = normalizeDoi(item.externalIds?.DOI);
+    const candidateUrl = doi
+      ? `https://doi.org/${doi}`
+      : item.externalIds?.ArXiv
+      ? `https://arxiv.org/abs/${item.externalIds.ArXiv}`
+      : item.url || '';
+    if (!title || !isSafeHttpUrl(candidateUrl)) {
+      invalidCount += 1;
+      continue;
+    }
+    const publisher = (item.venue || 'Semantic Scholar').trim();
+    const rawAuthors = Array.isArray(item.authors)
+      ? item.authors.map((a) => (typeof a?.name === 'string' ? a.name.trim() : '')).filter(Boolean)
+      : [];
+    const authors = rawAuthors.length > 4 ? [...rawAuthors.slice(0, 4), 'et al.'] : rawAuthors;
+    const yearStr = item.year ? String(item.year) : 'N/A';
+    const pubTypes = Array.isArray(item.publicationTypes)
+      ? item.publicationTypes.join(' ').toLowerCase()
+      : '';
+    const baseType: ResearchSourceType =
+      item.externalIds?.ArXiv && !doi && !pubTypes.includes('journal')
+        ? 'preprint'
+        : doi || pubTypes.includes('journal') || pubTypes.includes('conference') || pubTypes.includes('review')
+        ? 'peer_reviewed'
+        : 'preprint';
+    const sourceType = classifyInstitution(candidateUrl, publisher, baseType);
+    const candidate: VerifiedSource = {
+      id: `src-${randomUUID()}`,
+      title,
+      publisher,
+      year: isValidPubYear(yearStr) ? yearStr : 'N/A',
+      url: candidateUrl,
+      snippet: stripHtmlTags(item.abstract || '').slice(0, 320),
+      authors: authors.length > 0 ? authors : undefined,
+      doi,
+      sourceType,
+      verified: true,
+      authorityScore: computeAuthorityScore(candidateUrl, publisher, sourceType),
+    };
+    if (verifySourceRecord(candidate)) {
+      results.push(candidate);
+    } else {
+      invalidCount += 1;
+    }
+  }
+  return {
+    provider: 'Semantic Scholar',
+    status: results.length > 0 ? 'ok' : 'empty',
+    items: results,
+    invalidCount,
+  };
+}
+
+async function fetchEuropePmcProvider(query: string, limit: number): Promise<ProviderFetchResult> {
+  const url = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(
+    query
+  )}&format=json&pageSize=${limit}`;
+  const resp = await fetchWithStatus(url, 4500);
+  if (resp.status === 429) {
+    return { provider: 'Europe PMC', status: 'rate_limited', items: [], invalidCount: 0 };
+  }
+  if (!resp.text) {
+    return { provider: 'Europe PMC', status: 'error', items: [], invalidCount: 0 };
+  }
+  let items: VerifiedSource[] = [];
+  let invalidCount = 0;
+  try {
+    const data = JSON.parse(resp.text) as {
+      resultList?: {
+        result?: Array<{
+          title?: string;
+          authorString?: string;
+          journalTitle?: string;
+          pubYear?: string;
+          doi?: string;
+          pmid?: string;
+          pmcid?: string;
+          abstractText?: string;
+        }>;
+      };
+    };
+    const rawList = Array.isArray(data?.resultList?.result) ? data.resultList.result : [];
+    for (const item of rawList) {
+      const title = typeof item.title === 'string' ? stripHtmlTags(item.title).replace(/\.$/, '') : '';
+      const doi = normalizeDoi(item.doi);
+      const candidateUrl = doi
+        ? `https://doi.org/${doi}`
+        : item.pmcid
+        ? `https://europepmc.org/article/PMC/${item.pmcid}`
+        : item.pmid
+        ? `https://europepmc.org/article/MED/${item.pmid}`
+        : '';
+      if (!title || !isSafeHttpUrl(candidateUrl)) {
+        invalidCount += 1;
+        continue;
+      }
+      const publisher = item.journalTitle?.trim() || 'Europe PMC';
+      const rawAuthors = typeof item.authorString === 'string'
+        ? item.authorString.split(',').map((a) => a.trim().replace(/\.$/, '')).filter(Boolean)
+        : [];
+      const authors = rawAuthors.length > 4 ? [...rawAuthors.slice(0, 4), 'et al.'] : rawAuthors;
+      const yearStr = item.pubYear && isValidPubYear(item.pubYear) ? item.pubYear : 'N/A';
+      const sourceType = classifyInstitution(candidateUrl, publisher, 'peer_reviewed');
+      const candidate: VerifiedSource = {
+        id: `src-${randomUUID()}`,
+        title,
+        publisher,
+        year: yearStr,
+        url: candidateUrl,
+        snippet: stripHtmlTags(item.abstractText || '').slice(0, 320),
+        authors: authors.length > 0 ? authors : undefined,
+        doi,
+        sourceType,
+        verified: true,
+        authorityScore: computeAuthorityScore(candidateUrl, publisher, sourceType) + 1,
+      };
+      if (verifySourceRecord(candidate)) {
+        items.push(candidate);
+      } else {
+        invalidCount += 1;
+      }
+    }
+  } catch {
+    return { provider: 'Europe PMC', status: 'error', items: [], invalidCount: 0 };
+  }
+  return {
+    provider: 'Europe PMC',
+    status: items.length > 0 ? 'ok' : 'empty',
+    items,
+    invalidCount,
+  };
+}
+
+async function fetchArxivProvider(query: string, limit: number): Promise<ProviderFetchResult> {
+  const url = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(
+    query
+  )}&max_results=${limit}`;
+  const resp = await fetchWithStatus(url, 5000);
+  if (resp.status === 429) {
+    return { provider: 'arXiv', status: 'rate_limited', items: [], invalidCount: 0 };
+  }
+  if (!resp.text) {
+    return { provider: 'arXiv', status: 'error', items: [], invalidCount: 0 };
+  }
+  const entries = resp.text.split('<entry>').slice(1);
+  const results: VerifiedSource[] = [];
+  let invalidCount = 0;
+  for (const entry of entries) {
+    const idMatch = entry.match(/<id>([\s\S]*?)<\/id>/i);
+    const titleMatch = entry.match(/<title>([\s\S]*?)<\/title>/i);
+    const summaryMatch = entry.match(/<summary>([\s\S]*?)<\/summary>/i);
+    const pubMatch = entry.match(/<published>(\d{4})/i);
+    const authorMatches = Array.from(entry.matchAll(/<author>\s*<name>([\s\S]*?)<\/name>/gi))
+      .map((m) => stripHtmlTags(m[1] || ''))
+      .filter(Boolean);
+    const authors = authorMatches.length > 4 ? [...authorMatches.slice(0, 4), 'et al.'] : authorMatches;
+    const rawId = idMatch?.[1]?.trim().replace(/^http:/i, 'https:') ?? '';
+    const title = stripHtmlTags(titleMatch?.[1] ?? '');
+    if (!title || !isSafeHttpUrl(rawId)) {
+      invalidCount += 1;
+      continue;
+    }
+    const candidate: VerifiedSource = {
+      id: `src-${randomUUID()}`,
+      title,
+      publisher: 'arXiv',
+      year: pubMatch?.[1] && isValidPubYear(pubMatch[1]) ? pubMatch[1] : 'N/A',
+      url: rawId,
+      snippet: stripHtmlTags(summaryMatch?.[1] ?? '').slice(0, 320),
+      authors: authors.length > 0 ? authors : undefined,
+      sourceType: 'preprint',
+      verified: true,
+      authorityScore: computeAuthorityScore(rawId, 'arXiv', 'preprint'),
+    };
+    if (verifySourceRecord(candidate)) {
+      results.push(candidate);
+    } else {
+      invalidCount += 1;
+    }
+  }
+  return {
+    provider: 'arXiv',
+    status: results.length > 0 ? 'ok' : 'empty',
+    items: results,
+    invalidCount,
+  };
+}
+
+async function fetchWorldBankProvider(
+  query: string,
+  limit: number,
+  dateRange?: DateRangeSpec
+): Promise<ProviderFetchResult> {
+  let url = `https://search.worldbank.org/api/v2/wds?format=json&qterm=${encodeURIComponent(
+    query
+  )}&rows=${limit}`;
+  if (dateRange?.startYear) {
+    url += `&strdate=${dateRange.startYear}-01-01`;
+  }
+  if (dateRange?.endYear) {
+    url += `&enddate=${dateRange.endYear}-12-31`;
+  }
+  const resp = await fetchWithStatus(url, 5500);
+  if (resp.status === 429) {
+    return { provider: 'World Bank', status: 'rate_limited', items: [], invalidCount: 0 };
+  }
+  if (!resp.text) {
+    return { provider: 'World Bank', status: 'error', items: [], invalidCount: 0 };
+  }
+  let data: {
+    documents?: Record<
+      string,
+      {
+        id?: string;
+        display_title?: string;
+        docdt?: string;
+        docty?: string;
+        url?: string;
+        repnb?: string;
+        authors?: Record<string, { author?: string }>;
+        abstracts?: { 'cdata!'?: string };
+      }
+    >;
+  } | null = null;
+  try {
+    data = JSON.parse(resp.text);
+  } catch {
+    return { provider: 'World Bank', status: 'error', items: [], invalidCount: 0 };
+  }
+  const docs = Object.values(data?.documents || {}).filter(
+    (d) => d && typeof d === 'object' && typeof d.id === 'string'
+  );
+  const results: VerifiedSource[] = [];
+  let invalidCount = 0;
+  for (const item of docs) {
+    const title = typeof item.display_title === 'string' ? stripHtmlTags(item.display_title) : '';
+    const rawUrl = typeof item.url === 'string' ? item.url.trim().replace(/^http:\/\//i, 'https://') : '';
+    if (!title || !isSafeHttpUrl(rawUrl)) {
+      invalidCount += 1;
+      continue;
+    }
+    const yearMatch = typeof item.docdt === 'string' ? item.docdt.match(/^(\d{4})/) : null;
+    const yearStr = yearMatch && isValidPubYear(yearMatch[1]) ? yearMatch[1] : 'N/A';
+    const rawAuthors = item.authors && typeof item.authors === 'object'
+      ? Object.values(item.authors)
+          .map((a) => (typeof a?.author === 'string' ? stripHtmlTags(a.author) : ''))
+          .filter(Boolean)
+      : [];
+    const authors = rawAuthors.length > 4 ? [...rawAuthors.slice(0, 4), 'et al.'] : rawAuthors;
+    const publisher = item.docty
+      ? `World Bank (${stripHtmlTags(item.docty)})`
+      : 'World Bank';
+    const abstractText = item.abstracts?.['cdata!'] ? stripHtmlTags(item.abstracts['cdata!']).slice(0, 320) : '';
+    const candidate: VerifiedSource = {
+      id: `src-${randomUUID()}`,
+      title,
+      publisher,
+      year: yearStr,
+      url: rawUrl,
+      snippet: abstractText,
+      authors: authors.length > 0 ? authors : undefined,
+      sourceType: 'institution',
+      verified: true,
+      authorityScore: computeAuthorityScore(rawUrl, publisher, 'institution') + 1,
+    };
+    if (verifySourceRecord(candidate)) {
+      results.push(candidate);
+    } else {
+      invalidCount += 1;
+    }
+  }
+  return {
+    provider: 'World Bank',
+    status: results.length > 0 ? 'ok' : 'empty',
+    items: results,
+    invalidCount,
+  };
+}
+
+async function fetchWikipediaProvider(query: string, useArabic: boolean, limit: number): Promise<ProviderFetchResult> {
+  const items = await fetchWikipediaSources(query, useArabic, limit);
+  for (const s of items) {
+    s.sourceType = 'encyclopedia';
+    s.isWikipedia = true;
+    s.authorityScore = 0;
+  }
+  return {
+    provider: useArabic ? 'Wikipedia (AR)' : 'Wikipedia (EN)',
+    status: items.length > 0 ? 'ok' : 'empty',
+    items,
+    invalidCount: 0,
+  };
+}
+
+async function retrieveVerifiedSources(
+  rawQuery: string,
+  scope: string,
+  depth: 'brief' | 'deep',
+  replyInArabic: boolean
+): Promise<{ sources: VerifiedSource[]; diagnostics: SourceDiagnostics; dateRange: DateRangeSpec }> {
+  const academicMode = isAcademicQueryText(rawQuery, scope);
+  const dateRange = parseRequestedDateRange(rawQuery);
+  const domain = detectResearchDomain(rawQuery, scope);
+  const { primary, secondary, englishBridge } = expandAcademicQueries(rawQuery, replyInArabic);
+  const allQueriesTried: string[] = [];
+  const trackQuery = (q: string) => {
+    if (q && !allQueriesTried.includes(q)) allQueriesTried.push(q);
+  };
+
+  const found = emptyBuckets();
+  const rejected = {
+    total: 0,
+    unrelated: 0,
+    lowQualityOrWiki: 0,
+    invalidMetadata: 0,
+    duplicate: 0,
+  };
+  let providerInvalidTotal = 0;
+  const providerMap = new Map<string, { name: string; status: 'ok' | 'rate_limited' | 'error' | 'empty'; count: number }>();
+  const recordProvider = (r: ProviderFetchResult) => {
+    const prev = providerMap.get(r.provider);
+    const mergedStatus: 'ok' | 'rate_limited' | 'error' | 'empty' =
+      r.status === 'ok' || prev?.status === 'ok'
+        ? 'ok'
+        : r.status === 'rate_limited' || prev?.status === 'rate_limited'
+        ? 'rate_limited'
+        : r.status === 'error' || prev?.status === 'error'
+        ? 'error'
+        : 'empty';
+    providerMap.set(r.provider, {
+      name: r.provider,
+      status: mergedStatus,
+      count: (prev?.count ?? 0) + r.items.length,
+    });
+    providerInvalidTotal += r.invalidCount;
+  };
+
+  if (primary.length === 0) {
+    return {
+      sources: [],
+      dateRange,
+      diagnostics: {
+        discoveredTotal: 0,
+        found,
+        accepted: emptyBuckets(),
+        rejected,
+        providers: [],
+        queriesTried: [],
+        academicEvidenceSufficient: false,
+      },
+    };
+  }
+
+  const maxSources = depth === 'deep' ? 7 : 3;
+  const queryTokens = tokenizeKeywords(rawQuery);
+  // Build English bridge tokens too when scoring cross-language academic works (e.g. AR query matching World Bank/DOAJ EN study)
+  const bridgeTokens = replyInArabic ? tokenizeKeywords(englishBridge.join(' ')) : [];
+  const matchTokens = Array.from(new Set([...queryTokens, ...bridgeTokens]));
+
+  const isEducationQuery = domain.isEducationFocus;
+  const isEmploymentQuery = domain.isEmploymentFocus;
+  const isHealthQuery = domain.isHealthFocus;
+  const isHistoricalQuery = dateRange.isHistorical;
+
+  const rawCollected: VerifiedSource[] = [];
+
+  const ingestResults = (outcomes: PromiseSettledResult<ProviderFetchResult>[]) => {
+    for (const outcome of outcomes) {
+      if (outcome.status !== 'fulfilled') continue;
+      const res = outcome.value;
+      recordProvider(res);
+      for (const src of res.items) {
+        src.providers = [res.provider];
+        rawCollected.push(src);
+      }
+    }
+  };
+
+  const doajDateClause =
+    !isHistoricalQuery && dateRange.startYear && dateRange.endYear
+      ? ` AND bibjson.year:[${dateRange.startYear} TO ${dateRange.endYear}]`
+      : '';
+
+  // --- Wave 1: Domain-appropriate multi-provider retrieval ---
+  const wave1: Array<Promise<ProviderFetchResult>> = [];
+  const mainQuery = primary[0];
+  trackQuery(mainQuery);
+
+  if (isEmploymentQuery) {
+    const laborEnQ = !replyInArabic
+      ? mainQuery
+      : englishBridge[0] || 'artificial intelligence employment labor market';
+    trackQuery(laborEnQ);
+    // Prioritize World Bank institutional labor/economic reports + DOAJ (recent + unrestricted)
+    wave1.push(fetchWorldBankProvider(laborEnQ, depth === 'deep' ? 6 : 3, dateRange.explicit ? dateRange : undefined));
+    wave1.push(fetchDoajProvider(`${laborEnQ}${doajDateClause}`, depth === 'deep' ? 6 : 3));
+    if (replyInArabic) {
+      wave1.push(fetchDoajProvider(mainQuery, depth === 'deep' ? 5 : 2));
+    }
+    if (Date.now() >= openAlexCooldownUntil) {
+      wave1.push(fetchOpenAlexProvider(laborEnQ, depth === 'deep' ? 6 : 3));
+    } else {
+      recordProvider({ provider: 'OpenAlex', status: 'rate_limited', items: [], invalidCount: 0 });
+    }
+    if (depth === 'deep' || academicMode) {
+      wave1.push(fetchArxivProvider(`${laborEnQ}`, depth === 'deep' ? 3 : 2));
+    }
+  } else {
+    wave1.push(fetchDoajProvider(`${mainQuery}${doajDateClause}`, depth === 'deep' ? 6 : 3));
+    if (Date.now() >= openAlexCooldownUntil) {
+      wave1.push(fetchOpenAlexProvider(mainQuery, depth === 'deep' ? 6 : 3));
+    } else {
+      recordProvider({ provider: 'OpenAlex', status: 'rate_limited', items: [], invalidCount: 0 });
+    }
+    if (isEducationQuery && !replyInArabic) {
+      wave1.push(fetchEricProvider(mainQuery, depth === 'deep' ? 5 : 2));
+      if (!isHistoricalQuery) {
+        const yStart = dateRange.startYear ?? 2022;
+        const yEnd = dateRange.endYear ?? 2026;
+        wave1.push(fetchEricProvider(`(${mainQuery}) AND publicationdateyear:[${yStart} TO ${yEnd}]`, depth === 'deep' ? 5 : 3));
+      }
+    } else if (isEducationQuery && replyInArabic && englishBridge[0]) {
+      trackQuery(englishBridge[0]);
+      wave1.push(fetchEricProvider(englishBridge[0], depth === 'deep' ? 4 : 2));
+      if (!isHistoricalQuery) {
+        const yStart = dateRange.startYear ?? 2022;
+        const yEnd = dateRange.endYear ?? 2026;
+        wave1.push(fetchEricProvider(`(${englishBridge[0]}) AND publicationdateyear:[${yStart} TO ${yEnd}]`, depth === 'deep' ? 5 : 2));
+      }
+      wave1.push(fetchDoajProvider(englishBridge[0], 4));
+    }
+    if (!replyInArabic && isHealthQuery) {
+      wave1.push(fetchEuropePmcProvider(mainQuery, depth === 'deep' ? 5 : 2));
+    }
+    if (!replyInArabic && (depth === 'deep' || academicMode || scope === 'technical')) {
+      wave1.push(fetchArxivProvider(mainQuery, depth === 'deep' ? 3 : 2));
+    }
+  }
+
+  // Wikipedia is ONLY queried for brief non-academic lookups—never for academic Deep Dive
+  if (depth === 'brief' && !academicMode) {
+    wave1.push(fetchWikipediaProvider(mainQuery, replyInArabic, 2));
+  }
+
+  ingestResults(await Promise.allSettled(wave1));
+
+  // Count how many direct/supporting authoritative unique candidates we have after Wave 1
+  const countStrongAfterDedup = () => {
+    const { unique } = deduplicateAndReconcileSources(rawCollected);
+    return unique.filter((s) => {
+      if (s.sourceType !== 'peer_reviewed' && s.sourceType !== 'institution') return false;
+      const sem = scoreSemanticRelevance(s, rawQuery, scope, matchTokens, dateRange);
+      return sem.score > 0 && !sem.domainMismatch && sem.tier !== 'contextual';
+    }).length;
+  };
+
+  // --- Wave 2: Alternative synonym queries & fallback academic providers if insufficient ---
+  if (depth === 'deep' && countStrongAfterDedup() < 4) {
+    const wave2: Array<Promise<ProviderFetchResult>> = [];
+    const altQueries = isEmploymentQuery
+      ? [...englishBridge, ...secondary, ...primary.slice(1)]
+      : [...secondary, ...primary.slice(1)];
+    for (const altQ of Array.from(new Set(altQueries)).slice(0, 3)) {
+      trackQuery(altQ);
+      wave2.push(fetchDoajProvider(altQ, 5));
+      if (isEmploymentQuery && !/[\u0600-\u06FF]/.test(altQ)) {
+        wave2.push(fetchWorldBankProvider(altQ, 5));
+      }
+      if (isEducationQuery && !/[\u0600-\u06FF]/.test(altQ)) {
+        wave2.push(fetchEricProvider(altQ, 5));
+      }
+      if (Date.now() >= openAlexCooldownUntil) {
+        wave2.push(fetchOpenAlexProvider(altQ, 4));
+      }
+    }
+    if (isEducationQuery) {
+      const unescoQ = !replyInArabic ? `${mainQuery} UNESCO OECD` : englishBridge[1] || 'artificial intelligence education UNESCO OECD';
+      trackQuery(unescoQ);
+      wave2.push(fetchEricProvider(unescoQ, 4));
+      if (Date.now() >= openAlexCooldownUntil) {
+        wave2.push(fetchOpenAlexProvider(unescoQ, 3));
+      }
+    }
+    if (countStrongAfterDedup() < 3 && (!replyInArabic || englishBridge[0])) {
+      const s2Q = !replyInArabic ? mainQuery : englishBridge[0];
+      wave2.push(fetchSemanticScholarProvider(s2Q, 5));
+    }
+    if (wave2.length > 0) {
+      ingestResults(await Promise.allSettled(wave2));
+    }
+  }
+
+  // Strict cross-provider deduplication by normalized DOI -> normalized URL -> title similarity
+  const { unique: dedupedSources, stats: dedupStats } = deduplicateAndReconcileSources(rawCollected);
+  rejected.duplicate = dedupStats.duplicateCount;
+  rejected.invalidMetadata = providerInvalidTotal + dedupStats.invalidCount;
+  const discoveredTotal = rawCollected.length + providerInvalidTotal;
+
+  const tierRank = (t: EvidenceTier) => (t === 'direct' ? 3 : t === 'supporting' ? 2 : 1);
+  const candidates: Array<{
+    src: VerifiedSource;
+    totalScore: number;
+    relScore: number;
+    tier: EvidenceTier;
+  }> = [];
+
+  for (const src of dedupedSources) {
+    // Count UNIQUE valid records discovered after deduplication
+    bumpBucket(found, src.sourceType);
+    if (src.isWikipedia || /wikipedia\.org/i.test(src.url)) {
+      src.sourceType = 'encyclopedia';
+      src.isWikipedia = true;
+      if (depth === 'deep' && academicMode) {
+        rejected.lowQualityOrWiki += 1;
+        continue;
+      }
+    }
+    const sem = scoreSemanticRelevance(src, rawQuery, scope, matchTokens, dateRange);
+    if (sem.score <= 0 || sem.domainMismatch) {
+      rejected.unrelated += 1;
+      continue;
+    }
+    src.evidenceTier = sem.tier;
+    src.matchedSubtopics = sem.matchedSubtopics.length > 0 ? sem.matchedSubtopics : undefined;
+    src.recency = classifyEvidenceAlignedRecency(src.year, dateRange, sem.isFoundationalCandidate && isHistoricalQuery);
+    const recencyBonus = sem.inRequestedRange ? 5.0 : isHistoricalQuery ? 2.5 : 0.5;
+    candidates.push({
+      src,
+      relScore: sem.score,
+      tier: sem.tier,
+      totalScore: sem.score + src.authorityScore * 0.85 + recencyBonus + tierRank(sem.tier) * 4.5,
+    });
+  }
+
+  // Sort strictly: direct > supporting > contextual, then total relevance + authority + date fit
+  candidates.sort(
+    (a, b) =>
+      tierRank(b.tier) - tierRank(a.tier) ||
+      b.totalScore - a.totalScore ||
+      b.relScore - a.relScore
+  );
+
+  const hasNonEncyclopedia = candidates.some((c) => c.src.sourceType !== 'encyclopedia');
+
+  const selected: VerifiedSource[] = [];
+  for (const entry of candidates) {
+    if (entry.src.sourceType === 'encyclopedia' || entry.src.isWikipedia) {
+      if (depth === 'deep' && (academicMode || hasNonEncyclopedia)) {
+        rejected.lowQualityOrWiki += 1;
+        continue;
+      }
+    }
+    if (selected.length >= maxSources) {
+      rejected.lowQualityOrWiki += 1;
+      continue;
+    }
+    selected.push(entry.src);
+  }
+
+  // Exact unique-record invariant: found.total === accepted.total + rejected.total
+  // where rejected.total = unrelated + lowQualityOrWiki (duplicate & invalidMetadata are pre-unique).
+  rejected.total = rejected.unrelated + rejected.lowQualityOrWiki;
+
+  const accepted = emptyBuckets();
+  let strongAccepted = 0;
+  for (const s of selected) {
+    bumpBucket(accepted, s.sourceType);
+    if (
+      (s.sourceType === 'peer_reviewed' || s.sourceType === 'institution') &&
+      (s.evidenceTier === 'direct' || s.evidenceTier === 'supporting')
+    ) {
+      strongAccepted += 1;
+    }
+  }
+
+  return {
+    sources: selected,
+    dateRange,
+    diagnostics: {
+      discoveredTotal,
+      found,
+      accepted,
+      rejected,
+      providers: Array.from(providerMap.values()),
+      queriesTried: allQueriesTried,
+      academicEvidenceSufficient: strongAccepted >= (depth === 'deep' ? 2 : 1),
+    },
+  };
+}
+
+function isEchoedOrWeakSummary(summary: string, query: string): boolean {
+  const cleanSummary = summary.trim().toLowerCase().replace(/[.?!؟"'«»\s]+/g, ' ').trim();
+  const cleanQuery = query.trim().toLowerCase().replace(/[.?!؟"'«»\s]+/g, ' ').trim();
+  if (!cleanSummary || cleanSummary.length < 40) return true;
+  if (cleanSummary === cleanQuery) return true;
+  if (cleanSummary.length <= cleanQuery.length + 18 && cleanSummary.includes(cleanQuery)) {
+    return true;
+  }
+  return false;
+}
+
+function parseJsonLoose(rawText: string): Record<string, unknown> {
+  const trimmed = rawText.trim();
+  try {
+    return JSON.parse(trimmed) as Record<string, unknown>;
+  } catch {
+    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced && fenced[1]) {
+      return JSON.parse(fenced[1].trim()) as Record<string, unknown>;
+    }
+    const start = trimmed.indexOf('{');
+    const end = trimmed.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      return JSON.parse(trimmed.slice(start, end + 1)) as Record<string, unknown>;
+    }
+    throw new Error('INVALID_JSON');
+  }
+}
+
+function buildFallbackFocusPlan(openTasks: OpenTaskInput[], language: Language): string[] {
+  if (openTasks.length === 0) {
+    return [
+      language === 'ar'
+        ? 'لا توجد مهام مفتوحة حالياً. أضف هدفاً جديداً لتكوين خطة تركيز.'
+        : 'No open tasks right now. Add a priority task to build a focus schedule.',
+    ];
+  }
+  const weight: Record<string, number> = { high: 3, medium: 2, low: 1 };
+  const sorted = [...openTasks].sort((a, b) => {
+    const diff = (weight[b.priority] ?? 1) - (weight[a.priority] ?? 1);
+    if (diff !== 0) return diff;
+    return a.dueDate.localeCompare(b.dueDate);
+  });
+
+  const blocks =
+    language === 'ar'
+      ? [
+          '09:00 – 10:30 · تركيز عميق',
+          '11:00 – 12:15 · تقدم رئيسي',
+          '14:00 – 15:00 · مراجعة ومتابعة',
+          '15:30 – 16:15 · إنهاء سريع',
+        ]
+      : [
+          '09:00 – 10:30 · Deep Focus',
+          '11:00 – 12:15 · Key Progress',
+          '14:00 – 15:00 · Review & Synthesis',
+          '15:30 – 16:15 · Wrap-up',
+        ];
+
+  return sorted.slice(0, 4).map((task, idx) => `${blocks[idx]} — ${task.title}`);
+}
+
+async function streamFallbackText(
+  res: express.Response,
+  text: string,
+  meta: { reason: string; message: string },
+  isAborted: () => boolean
+): Promise<void> {
+  res.write(
+    `data: ${JSON.stringify({
+      type: 'meta',
+      source: 'demo',
+      reason: meta.reason,
+      message: meta.message,
+    })}\n\n`
+  );
+
+  const tokens = text.split(/(\s+)/);
+  for (let i = 0; i < tokens.length; i += 4) {
+    if (isAborted()) return;
+    const chunk = tokens.slice(i, i + 4).join('');
+    if (chunk) {
+      res.write(`data: ${JSON.stringify({ type: 'delta', text: chunk })}\n\n`);
+    }
+    await new Promise((r) => setTimeout(r, 18));
+  }
+
+  if (!isAborted()) {
+    res.write(`data: ${JSON.stringify({ type: 'done', source: 'demo' })}\n\n`);
+    res.end();
+  }
+}
+
+function sanitizeWorkspaceFiles(
+  raw: unknown,
+  attachedFile: AttachedFileContext | null
+): AttachedFileContext[] {
+  if (!Array.isArray(raw)) return [];
+  const attachedName = attachedFile?.name?.toLowerCase();
+  const seen = new Set<string>();
+  if (attachedName) seen.add(attachedName);
+
+  const result: AttachedFileContext[] = [];
+  let usedChars = 0;
+  for (const item of raw) {
+    if (result.length >= MAX_WORKSPACE_FILES) break;
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.name !== 'string' || typeof obj.content !== 'string') continue;
+    const name = obj.name.trim().slice(0, 180);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    const budget = MAX_TOTAL_WORKSPACE_FILE_CHARS - usedChars;
+    if (budget <= 0) break;
+    const content = obj.content.slice(0, Math.min(MAX_FILE_CONTEXT_CHARS, budget));
+    if (!content.trim()) continue;
+    seen.add(key);
+    usedChars += content.length;
+    result.push({
+      name,
+      extension: typeof obj.extension === 'string' ? obj.extension.slice(0, 16) : undefined,
+      content,
+      wordCount: typeof obj.wordCount === 'number' ? obj.wordCount : undefined,
+    });
+  }
+  return result;
+}
+
+function buildSystemInstruction(
+  mode: AssistantMode,
+  language: Language,
+  attachedFile?: AttachedFileContext | null,
+  workspaceFiles?: AttachedFileContext[]
+): string {
+  const modeGuidance: Record<AssistantMode, string> = {
+    general: 'Provide clear, thoughtful, well-structured answers tailored to the user.',
+    research:
+      'Act as an analytical research partner: highlight core findings, trade-offs, nuance, and practical next questions without fabricating unverifiable citations.',
+    analyze:
+      'Focus on structured analysis: identify key takeaways, trends, risks, and actionable recommendations backed by the information provided.',
+    plan:
+      'Act as a crisp execution planner: organize responses into clear numbered phases, realistic priorities, and actionable steps.',
+  };
+
+  const parts = [
+    'You are ORBIT, a calm, professional, bilingual AI assistant.',
+    modeGuidance[mode] || modeGuidance.general,
+    `Default interface language is ${language === 'ar' ? 'Arabic' : 'English'}. Always reply in the same language the user writes in (natural, fluent Arabic when prompted in Arabic; crisp, refined English when prompted in English).`,
+    'Format responses cleanly using lightweight Markdown: concise paragraphs, bullet lists, numbered steps, bold emphasis, and inline code only where useful. Keep responses concise, scannable, and mobile-friendly.',
+  ];
+
+  if (attachedFile && attachedFile.content && attachedFile.name) {
+    const trimmedContent = attachedFile.content.slice(0, MAX_FILE_CONTEXT_CHARS);
+    parts.push(
+      `The user explicitly attached a workspace file for context.\nFile name: ${attachedFile.name}\nFile content:\n---\n${trimmedContent}\n---\nReference this file accurately when answering.`
+    );
+  }
+
+  if (workspaceFiles && workspaceFiles.length > 0) {
+    const fileBlocks = workspaceFiles
+      .map(
+        (f, i) =>
+          `[${i + 1}] File name: ${f.name}${f.wordCount ? ` (${f.wordCount} words)` : ''}\nContent:\n---\n${f.content}\n---`
+      )
+      .join('\n\n');
+    parts.push(
+      `The user also has the following uploaded file(s) available in their ORBIT workspace (listed newest first):\n\n${fileBlocks}\n\nIMPORTANT: If the user asks about "the file", "my uploaded file", "this document", "الملف", "الملف المرفوع", or mentions one of these filenames, read and answer directly from the actual file content above. Never claim no file was uploaded when files are listed here. Only reference these files when relevant to the user's question.`
+    );
+  }
+
+  return parts.join('\n\n');
+}
+
+function sanitizeMessages(raw: unknown): IncomingMessage[] {
+  if (!Array.isArray(raw)) return [];
+  const valid: IncomingMessage[] = [];
+  for (const item of raw) {
+    if (
+      typeof item === 'object' &&
+      item !== null &&
+      ((item as { role?: unknown }).role === 'user' || (item as { role?: unknown }).role === 'assistant') &&
+      typeof (item as { content?: unknown }).content === 'string'
+    ) {
+      const content = (item as { content: string }).content.trim();
+      if (content.length > 0) {
+        valid.push({
+          role: (item as { role: 'user' | 'assistant' }).role,
+          content: content.slice(0, MAX_MESSAGE_CHARS),
+        });
+      }
+    }
+  }
+  return valid.slice(-MAX_HISTORY_MESSAGES);
+}
+
+async function startServer() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    if (req.path.startsWith('/api/')) {
+      res.setHeader('Cache-Control', 'no-store, private');
+      res.setHeader('Pragma', 'no-cache');
+    }
+    next();
+  });
+  app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      model: MODEL_ID,
+      fallbackModel: FALLBACK_MODEL_ID,
+      configured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
+      fallbackAvailable: true,
+      cooldownActive: isCooldownActive(),
+      primaryCooldownActive: isPrimaryCooldownActive(),
+      lastFallbackCode,
+      lastErrorStatus,
+      lastModelUsed,
+    });
+  });
+
+  app.post('/api/ai/chat', async (req, res) => {
+    const body = req.body ?? {};
+    const language: Language = body.language === 'ar' ? 'ar' : 'en';
+    const mode: AssistantMode = ['general', 'research', 'analyze', 'plan'].includes(body.mode)
+      ? body.mode
+      : 'general';
+    const messages = sanitizeMessages(body.messages);
+
+    if (messages.length === 0) {
+      res.status(400).json({
+        code: 'INVALID_INPUT',
+        message: language === 'ar' ? 'الرسالة مطلوبة.' : 'At least one message is required.',
+      });
+      return;
+    }
+
+    const lastUserPrompt = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+    const attachedFile: AttachedFileContext | null =
+      body.attachedFile &&
+      typeof body.attachedFile === 'object' &&
+      typeof body.attachedFile.name === 'string' &&
+      typeof body.attachedFile.content === 'string'
+        ? {
+            name: body.attachedFile.name.slice(0, 180),
+            extension: typeof body.attachedFile.extension === 'string' ? body.attachedFile.extension.slice(0, 16) : undefined,
+            content: body.attachedFile.content.slice(0, MAX_FILE_CONTEXT_CHARS),
+            wordCount: typeof body.attachedFile.wordCount === 'number' ? body.attachedFile.wordCount : undefined,
+          }
+        : null;
+    const workspaceFiles = sanitizeWorkspaceFiles(body.workspaceFiles, attachedFile);
+
+    let aborted = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        aborted = true;
+      }
+    });
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+
+    if (isCooldownActive()) {
+      const formatted = formatError(new Error('COOLDOWN_429'), language);
+      const fallbackText = buildFallbackChatReply(lastUserPrompt, mode, language, attachedFile, workspaceFiles);
+      await streamFallbackText(res, fallbackText, { reason: formatted.code, message: formatted.message }, () => aborted);
+      return;
+    }
+
+    let emittedText = false;
+    let lastErr: unknown = null;
+    try {
+      const ai = getGeminiClient();
+      const inputSteps = messages.map((msg) => ({
+        type: msg.role === 'user' ? ('user_input' as const) : ('model_output' as const),
+        content: [{ type: 'text' as const, text: msg.content }],
+      }));
+      const systemInstruction = buildSystemInstruction(mode, language, attachedFile, workspaceFiles);
+      const candidates = getCandidateModels();
+
+      for (const candidateModel of candidates) {
+        if (aborted) break;
+        try {
+          const stream = await withTimeout(
+            ai.interactions.create(
+              {
+                model: candidateModel,
+                input: inputSteps,
+                system_instruction: systemInstruction,
+                generation_config: {
+                  thinking_level: mode === 'general' ? 'low' : 'medium',
+                },
+                stream: true,
+                store: false,
+              },
+              NO_RETRY_OPTIONS(UPSTREAM_FIRST_TOKEN_TIMEOUT_MS)
+            ),
+            UPSTREAM_FIRST_TOKEN_TIMEOUT_MS
+          );
+
+          for await (const event of stream) {
+            if (aborted) break;
+            if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+              if (!emittedText) {
+                rateLimitCooldownUntil = 0;
+                if (candidateModel === MODEL_ID) {
+                  primaryModelCooldownUntil = 0;
+                }
+                lastFallbackCode = null;
+                lastErrorStatus = null;
+                lastModelUsed = candidateModel;
+                res.write(`data: ${JSON.stringify({ type: 'meta', source: 'gemini', model: candidateModel })}\n\n`);
+              }
+              emittedText = true;
+              res.write(`data: ${JSON.stringify({ type: 'delta', text: event.delta.text })}\n\n`);
+            }
+          }
+
+          if (emittedText || aborted) {
+            break;
+          }
+          lastErr = new Error('EMPTY_RESPONSE');
+        } catch (modelErr) {
+          lastErr = modelErr;
+          logUpstreamError('/api/ai/chat', candidateModel, modelErr);
+          const errFormatted = formatError(modelErr, language);
+          if (emittedText) {
+            throw modelErr;
+          }
+          if (candidateModel === MODEL_ID && errFormatted.code === 'RATE_LIMIT') {
+            primaryModelCooldownUntil = Date.now() + PRIMARY_MODEL_COOLDOWN_MS;
+            continue;
+          }
+          throw modelErr;
+        }
+      }
+
+      if (!aborted) {
+        if (!emittedText) {
+          const fallbackText = buildFallbackChatReply(lastUserPrompt, mode, language, attachedFile, workspaceFiles);
+          lastFallbackCode = 'EMPTY_RESPONSE';
+          lastErrorStatus = extractErrorStatus(lastErr);
+          await streamFallbackText(
+            res,
+            fallbackText,
+            {
+              reason: 'EMPTY_RESPONSE',
+              message:
+                language === 'ar'
+                  ? 'لم يُرجع Gemini نصاً لهذا الطلب. تم عرض رد تجريبي احتياطي وسيعود التطبيق تلقائياً للخدمة المباشرة.'
+                  : 'Gemini returned an empty response. Showing a Demo Mode reply while keeping automatic live retries active.',
+            },
+            () => aborted
+          );
+          return;
+        }
+        res.write(`data: ${JSON.stringify({ type: 'done', source: 'gemini', model: lastModelUsed })}\n\n`);
+        res.end();
+      }
+    } catch (err) {
+      if (aborted) return;
+      const formatted = formatError(err, language);
+      lastFallbackCode = formatted.code;
+      lastErrorStatus = extractErrorStatus(err) ?? formatted.status;
+      if (formatted.code === 'RATE_LIMIT') {
+        rateLimitCooldownUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+      }
+
+      if (!emittedText && formatted.shouldFallback) {
+        const fallbackText = buildFallbackChatReply(lastUserPrompt, mode, language, attachedFile, workspaceFiles);
+        await streamFallbackText(
+          res,
+          fallbackText,
+          { reason: formatted.code, message: formatted.message },
+          () => aborted
+        );
+        return;
+      }
+
+      res.write(
+        `data: ${JSON.stringify({
+          type: 'error',
+          code: formatted.code,
+          status: formatted.status,
+          message: formatted.message,
+        })}\n\n`
+      );
+      res.end();
+    }
+  });
+
+  app.post('/api/ai/research', async (req, res) => {
+    const body = req.body ?? {};
+    const language: Language = body.language === 'ar' ? 'ar' : 'en';
+    const query = typeof body.query === 'string' ? body.query.trim().slice(0, 500) : '';
+    const scope = ['all', 'market', 'technical', 'academic', 'strategy'].includes(body.scope)
+      ? String(body.scope)
+      : 'all';
+    const depth = body.depth === 'deep' ? 'deep' : 'brief';
+
+    if (!query) {
+      res.status(400).json({
+        code: 'INVALID_INPUT',
+        message: language === 'ar' ? 'يرجى إدخال موضوع البحث.' : 'A research topic is required.',
+      });
+      return;
+    }
+
+    if (isCooldownActive()) {
+      const waitMsg =
+        language === 'ar'
+          ? 'تم تجاوز حصة Gemini API مؤقتاً (429). يرجى الانتظار بضع ثوانٍ ثم إعادة المحاولة لتوليد بحث فعلي.'
+          : 'Gemini API quota or rate limit reached (429). Please wait a few seconds and retry to generate a real research report.';
+      res.status(429).json({
+        code: 'RATE_LIMIT',
+        retryable: true,
+        message: waitMsg,
+      });
+      return;
+    }
+
+    const replyInArabic = language === 'ar' || /[\u0600-\u06FF]/.test(query);
+
+    try {
+      const ai = getGeminiClient();
+
+      // Retrieve real, verified publication metadata & URLs across domain-appropriate providers (zero-cost, never fabricated)
+      const {
+        sources: verifiedSources,
+        diagnostics: retrievalDiagnostics,
+        dateRange,
+      } = await retrieveVerifiedSources(query, scope, depth, replyInArabic);
+      const isHistoricalQuery = dateRange.isHistorical;
+      const sourceContextBlock =
+        verifiedSources.length > 0
+          ? verifiedSources
+              .map((s, i) => {
+                const citationNum = i + 1;
+                const recencyTag =
+                  s.recency === 'recent'
+                    ? dateRange.label
+                      ? `within requested ${dateRange.label}`
+                      : 'recent 2022-2026'
+                    : s.recency === 'foundational'
+                    ? 'older/foundational (pre-range)'
+                    : s.recency === 'archive'
+                    ? 'earlier pre-range (NOT recent)'
+                    : 'date unknown';
+                const tierTag = (s.evidenceTier || 'supporting').toUpperCase();
+                const subtopicLine =
+                  s.matchedSubtopics && s.matchedSubtopics.length > 0
+                    ? `\nMatched Subtopics: ${s.matchedSubtopics.join(', ')}`
+                    : '';
+                const authorsLine =
+                  s.authors && s.authors.length > 0 ? `\nAuthors: ${s.authors.join(', ')}` : '';
+                const doiLine = s.doi ? `\nDOI: ${s.doi}` : '';
+                const excerptLine = s.snippet ? `\nAbstract/Excerpt: ${s.snippet}` : '';
+                return `[${citationNum}] "${s.title}"\nEvidence Tier: ${tierTag} | Date Fit: ${recencyTag}\nPublication: ${s.publisher} (${s.year}) | Type: ${s.sourceType}${subtopicLine}${authorsLine}${doiLine}\nURL: ${s.url}${excerptLine}`;
+              })
+              .join('\n\n')
+          : 'No verified academic or institutional public references were retrieved for this query.';
+
+      const isDeep = depth === 'deep';
+      const depthSpec = isDeep
+        ? `MODE: DEEP RESEARCH (rigorous, balanced, citation-grounded analytical report).
+- summary: 2 comprehensive paragraphs (6-8 substantive sentences total). Clearly distinguish established facts from research findings (citing [n] where directly supported by the numbered references) and analytical interpretation. Distinguish recent evidence${dateRange.label ? ` (${dateRange.label})` : ' (2022-2026)'} from older foundational studies when both are present. If verified direct references are limited or absent, state that clearly in the overview.
+- findings: 6 to 8 specific, concrete findings. Prefix each finding to distinguish its evidence basis, tier, AND time period:
+  - English: "Verified finding [n]: ..." ONLY when citing a DIRECT (or clearly qualified SUPPORTING) recent peer_reviewed/institution source whose actual abstract supports that claim; "Foundational study [n] (YYYY):" or "Earlier study [n] (YYYY):" for pre-range older works; "Contextual background [n]:" when citing a CONTEXTUAL source; "General analysis:" when unsupported.
+  - Arabic: "نتيجة بحثية [n]: ..." فقط عند الاستناد إلى مصدر مباشر (أو داعم) حديث محكّم/مؤسسي يدعم الادعاء فعلياً؛ أو "دراسة تأسيسية [n] (YYYY):" / "دراسة سابقة [n] (YYYY):" للأعمال الأقدم خارج النطاق الزمني؛ أو "سياق عام [n]:" عند الاستناد لمصدر سياقي؛ أو "تحليل عام:" عند غياب مصدر مباشر.
+- analysis: 2 to 3 detailed, balanced paragraphs covering underlying mechanisms, competing evidence, trade-offs, limitations (e.g. empirical gaps, equity/access, privacy, cost, reliability, human oversight), and context-dependent recommendations. Never claim any emerging technology or AI-based approach is automatically superior to traditional/established approaches.
+- comparison: 4 to 5 balanced comparative rows showing genuine strengths AND limitations across different evaluation criteria. In each row, primaryOption is the option RECOMMENDED SPECIFICALLY for that criterion. NEVER automatically recommend AI in every row—different criteria MUST recommend different options where appropriate.
+- followUps: 4 to 5 sharp, specific follow-up research questions.`
+        : `MODE: CONCISE SUMMARY (fast executive brief).
+- summary: 1 crisp paragraph (2-3 direct sentences) answering the research question clearly, citing [n] only when directly supported.
+- findings: exactly 3 concise, high-signal findings (citing [n] where directly supported by the listed references, distinguishing older foundational studies from recent findings when relevant, or noting general analysis when unsupported).
+- analysis: 1 compact, balanced paragraph (3-4 sentences) highlighting both benefits and limitations/trade-offs.
+- comparison: 2 focused, balanced comparative rows (recommend the best-fit option specifically for each criterion—do not automatically recommend the same option in both rows).
+- followUps: 2 practical follow-up questions.`;
+
+      const researchPrompt = `Conduct rigorous, balanced research on the following question and produce an original analytical report:
+
+Question: "${query}"
+Focus lens: ${scope}
+Requested date range: ${dateRange.label ? `${dateRange.label} (strictly separate pre-range foundational/earlier studies from recent evidence)` : isHistoricalQuery ? 'Historical / Foundational scholarship included' : 'Prioritize 2022-2026 findings while clearly labeling older foundational works'}
+Output language: ${replyInArabic ? 'Refined Modern Standard Arabic' : 'Crisp professional English'}
+
+${depthSpec}
+
+STRICT EVIDENCE & INTEGRITY RULES:
+1. NEVER echo or merely rephrase the user's question as the summary or findings.
+2. NEVER invent authors, publications, years, DOIs, URLs, statistics, or empirical study results not directly supported by the verified references below.
+3. Explicitly evaluate each numbered reference [1..${verifiedSources.length}] in sourceNotes using its exact index (1-based). Set relevant=true ONLY if the publication's actual title, venue, and abstract genuinely address the user's research topic or a relevant secondary aspect—set relevant=false for off-topic papers (e.g., classroom-only education papers on an employment/labor-market query). Set foundational=true ONLY for genuinely important pre-range foundational/seminal works.
+4. Respect Evidence Tiers strictly: NEVER cite a CONTEXTUAL or weakly related source as proof of a direct claim (e.g., job displacement, wage inequality, or emerging careers). Use DIRECT sources for primary claims, SUPPORTING sources for secondary aspects, and CONTEXTUAL sources strictly for background.
+5. Add inline citation markers like [1] or [1, 2] ONLY next to statements genuinely supported by those exact verified references. Do not cite a reference marked relevant=false.
+6. Respect the requested date range: clearly distinguish recent evidence from older foundational/earlier research (pre-range). NEVER present an older study as recent evidence.
+7. Provide balanced, critical comparisons: do NOT portray AI or emerging approaches as automatically superior to traditional/established methods; vary which option is recommended in primaryOption based on each specific evaluation criterion.${
+  replyInArabic
+    ? '\n8. Use pure, grammatically accurate Modern Standard Arabic script ONLY—never embed foreign script characters (such as Hebrew, Cyrillic, or Greek glyphs) inside Arabic words, and maintain proper gender agreement (e.g. "النموذج الهجين" not "النموذج الهجينة").'
+    : ''
+}
+
+Verified Public References (metadata fetched live from academic & institutional indexes):
+${sourceContextBlock}`;
+
+      // Prefer the responsive model first for structured research JSON so requests finish
+      // in ~2-8s instead of stalling on a 28-34s upstream timeout; keep MODEL_ID as backup.
+      const candidates = [FALLBACK_MODEL_ID, MODEL_ID];
+      let parsed: Record<string, unknown> | null = null;
+      let usedModel = FALLBACK_MODEL_ID;
+      let lastModelErr: unknown = null;
+
+      for (const candidateModel of candidates) {
+        if (candidateModel === MODEL_ID && isPrimaryCooldownActive()) {
+          continue;
+        }
+        try {
+          const thinkingLevel = isDeep ? 'medium' : 'low';
+          const perModelTimeout = candidateModel === MODEL_ID ? 14000 : isDeep ? 32000 : 24000;
+          const retryOpts =
+            candidateModel === FALLBACK_MODEL_ID
+              ? RESEARCH_RETRY_OPTIONS(perModelTimeout, 2)
+              : NO_RETRY_OPTIONS(perModelTimeout);
+          const interaction = await withTimeout(
+            ai.interactions.create(
+              {
+                model: candidateModel,
+                input: researchPrompt,
+                system_instruction:
+                  'You are ORBIT Research, an authoritative analytical research engine. Always produce original, concrete, well-structured research reports grounded in real facts and the provided references in strict JSON matching the requested schema. Never echo the user prompt as the answer and never invent citations or URLs.',
+                generation_config: {
+                  thinking_level: thinkingLevel,
+                },
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      summary: {
+                        type: 'string',
+                        description: isDeep
+                          ? 'Two comprehensive overview paragraphs (6-8 sentences).'
+                          : 'One concise overview paragraph (2-3 sentences).',
+                      },
+                      analysis: {
+                        type: 'string',
+                        description: isDeep
+                          ? 'Detailed multi-paragraph analytical synthesis covering mechanisms, risks, counterarguments, and implications.'
+                          : 'Focused 3-4 sentence analytical interpretation.',
+                      },
+                      findings: {
+                        type: 'array',
+                        items: { type: 'string' },
+                        description: isDeep
+                          ? '6 to 8 specific, concrete key findings.'
+                          : 'Exactly 3 crisp key findings.',
+                      },
+                      comparison: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            dimension: { type: 'string' },
+                            primaryOption: { type: 'string' },
+                            alternativeOption: { type: 'string' },
+                            note: { type: 'string' },
+                          },
+                          required: ['dimension', 'primaryOption', 'alternativeOption', 'note'],
+                        },
+                        description: isDeep ? '4 to 5 comparative rows.' : '2 concise comparative rows.',
+                      },
+                      followUps: {
+                        type: 'array',
+                        items: { type: 'string' },
+                        description: isDeep ? '4 to 5 follow-up research questions.' : '2 follow-up research questions.',
+                      },
+                      sourceNotes: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            index: { type: 'integer' },
+                            relevant: { type: 'boolean' },
+                            foundational: { type: 'boolean' },
+                            relevance: { type: 'string' },
+                          },
+                          required: ['index', 'relevant', 'relevance'],
+                        },
+                        description: 'Mark whether each provided reference is genuinely relevant, whether an older pre-2022 work is foundational, and add a short relevance note.',
+                      },
+                    },
+                    required: ['summary', 'analysis', 'findings', 'comparison', 'followUps', 'sourceNotes'],
+                  },
+                },
+                store: false,
+              },
+              retryOpts
+            ),
+            perModelTimeout
+          );
+
+          const rawText = extractInteractionText(interaction);
+          if (!rawText) throw new Error('EMPTY_RESPONSE');
+
+          const candidateParsed = parseJsonLoose(rawText);
+          const candidateSummary =
+            typeof candidateParsed.summary === 'string' ? candidateParsed.summary : '';
+          const candidateFindings = Array.isArray(candidateParsed.findings)
+            ? candidateParsed.findings.map((f) => String(f).trim()).filter(Boolean)
+            : [];
+          if (isEchoedOrWeakSummary(candidateSummary, query) || candidateFindings.length === 0) {
+            throw new Error('ECHOED_RESPONSE');
+          }
+
+          parsed = candidateParsed;
+          usedModel = candidateModel;
+          break;
+        } catch (modelErr) {
+          lastModelErr = modelErr;
+          logUpstreamError('/api/ai/research', candidateModel, modelErr);
+          const errFormatted = formatError(modelErr, language);
+          if (
+            candidateModel === MODEL_ID &&
+            (errFormatted.code === 'RATE_LIMIT' ||
+              errFormatted.code === 'TIMEOUT' ||
+              errFormatted.code === 'UPSTREAM_ERROR')
+          ) {
+            primaryModelCooldownUntil = Date.now() + PRIMARY_MODEL_COOLDOWN_MS;
+          }
+          if (candidateModel === FALLBACK_MODEL_ID) {
+            continue;
+          }
+          throw modelErr;
+        }
+      }
+
+      if (!parsed) {
+        throw lastModelErr ?? new Error('EMPTY_RESPONSE');
+      }
+
+      // Attach ONLY verified, strictly relevant sources (1-based index matching inline [n] citations)
+      const noteByNum = new Map<number, { relevant: boolean; foundational: boolean; relevance: string }>();
+      if (Array.isArray(parsed.sourceNotes)) {
+        for (const entry of parsed.sourceNotes) {
+          if (
+            entry &&
+            typeof entry === 'object' &&
+            typeof (entry as { index?: unknown }).index === 'number'
+          ) {
+            const e = entry as { index: number; relevant?: unknown; foundational?: unknown; relevance?: unknown };
+            noteByNum.set(e.index, {
+              relevant: e.relevant !== false,
+              foundational: e.foundational === true,
+              relevance: typeof e.relevance === 'string' ? e.relevance.trim() : '',
+            });
+          }
+        }
+      }
+
+      const indexMap = new Map<number, number>();
+      const finalSources: Array<{
+        id: string;
+        title: string;
+        publisher: string;
+        year: string;
+        url: string;
+        authors?: string[];
+        doi?: string;
+        sourceType: ResearchSourceType;
+        recency?: ResearchRecency;
+        evidenceTier?: EvidenceTier;
+        matchedSubtopics?: string[];
+        uncertainFields?: UncertainMetadataField[];
+        verified: boolean;
+        relevance: string;
+      }> = [];
+      let modelRejectedUnrelated = 0;
+      let modelRejectedWiki = 0;
+
+      for (let i = 0; i < verifiedSources.length; i++) {
+        const origNum = i + 1;
+        const src = verifiedSources[i];
+        const note = noteByNum.get(origNum);
+        if (src.isWikipedia || /wikipedia\.org/i.test(src.url)) {
+          src.sourceType = 'encyclopedia';
+          if (depth === 'deep' && isAcademicQueryText(query, scope)) {
+            modelRejectedWiki += 1;
+            continue;
+          }
+        }
+        if (!verifySourceRecord(src)) {
+          modelRejectedWiki += 1;
+          continue;
+        }
+        if (note && note.relevant === false) {
+          modelRejectedUnrelated += 1;
+          continue;
+        }
+        const newNum = finalSources.length + 1;
+        indexMap.set(origNum, newNum);
+        finalSources.push({
+          id: src.id,
+          title: src.title,
+          publisher: src.publisher,
+          year: src.year,
+          url: src.url,
+          authors: src.authors,
+          doi: src.doi,
+          sourceType: src.sourceType,
+          recency: classifyEvidenceAlignedRecency(src.year, dateRange, Boolean(note?.foundational)),
+          evidenceTier: src.evidenceTier,
+          matchedSubtopics: src.matchedSubtopics,
+          uncertainFields: src.uncertainFields,
+          verified: src.verified,
+          relevance:
+            note?.relevance ||
+            src.snippet ||
+            (replyInArabic
+              ? `مرجع موثّق مرتبط بموضوع البحث (${src.publisher})`
+              : `Verified publication relevant to this topic (${src.publisher})`),
+        });
+      }
+
+      // Compute final source-quality diagnostics with exact unique-record reconciliation:
+      // found.total === accepted.total + rejected.total (where rejected.total = unrelated + lowQualityOrWiki)
+      // discoveredTotal === found.total + rejected.duplicate + rejected.invalidMetadata
+      const finalAccepted = emptyBuckets();
+      let directOrSupportingAuthoritative = 0;
+      for (const s of finalSources) {
+        bumpBucket(finalAccepted, s.sourceType);
+        if (
+          (s.sourceType === 'peer_reviewed' || s.sourceType === 'institution') &&
+          (s.evidenceTier === 'direct' || s.evidenceTier === 'supporting')
+        ) {
+          directOrSupportingAuthoritative += 1;
+        }
+      }
+      const totalUnrelated = retrievalDiagnostics.rejected.unrelated + modelRejectedUnrelated;
+      const totalLowQuality = retrievalDiagnostics.rejected.lowQualityOrWiki + modelRejectedWiki;
+      const finalDiagnostics: SourceDiagnostics = {
+        discoveredTotal: retrievalDiagnostics.discoveredTotal,
+        found: retrievalDiagnostics.found,
+        accepted: finalAccepted,
+        rejected: {
+          unrelated: totalUnrelated,
+          lowQualityOrWiki: totalLowQuality,
+          invalidMetadata: retrievalDiagnostics.rejected.invalidMetadata,
+          duplicate: retrievalDiagnostics.rejected.duplicate,
+          total: totalUnrelated + totalLowQuality,
+        },
+        providers: retrievalDiagnostics.providers,
+        queriesTried: retrievalDiagnostics.queriesTried,
+        academicEvidenceSufficient: directOrSupportingAuthoritative >= (depth === 'deep' ? 2 : 1),
+      };
+
+      const openAlexLimited = finalDiagnostics.providers.some(
+        (p) => p.name === 'OpenAlex' && p.status === 'rate_limited'
+      );
+
+      const insufficientSourcesNotice =
+        depth === 'deep' && directOrSupportingAuthoritative < 2
+          ? replyInArabic
+            ? directOrSupportingAuthoritative === 0
+              ? `الأدلة الأكاديمية أو المؤسسية المباشرة غير كافية لهذا الاستعلام حالياً${
+                  openAlexLimited ? ' (ملاحظة: OpenAlex وصل إلى حد الطلبات المؤقت 429)' : ''
+                }. تم استبعاد المصادر غير المرتبطة وويكيبيديا، ولم تُعتمد المصادر السياقية كأدلة مباشرة.`
+              : 'تم التحقق من مصدر مباشر أو داعم واحد فقط لهذا الموضوع. لم تُضف مراجع غير مرتبطة أو ضعيفة لإكمال القائمة، لذا يُرجى التمييز بين النتيجة الموثّقة والتحليل العام.'
+            : directOrSupportingAuthoritative === 0
+            ? `Insufficient direct peer-reviewed or institutional evidence could be verified for this query${
+                openAlexLimited ? ' (note: OpenAlex was temporarily rate-limited with HTTP 429)' : ''
+              }. Off-topic sources and Wikipedia were excluded, and contextual sources are not treated as proof of direct claims.`
+            : 'Only limited direct or supporting academic/institutional evidence could be verified for this query. Weak or off-topic sources were excluded rather than padding the list; distinguish cited findings from general analysis.'
+          : undefined;
+
+      // Remap inline [n] citations to match the exact kept finalSources numbering
+      const remappedSummary = remapInlineCitations(String(parsed.summary || '').trim(), indexMap);
+      const remappedAnalysis = remapInlineCitations(String(parsed.analysis || '').trim(), indexMap);
+      const rawRemappedFindings = Array.isArray(parsed.findings)
+        ? parsed.findings.map((f) => remapInlineCitations(String(f).trim(), indexMap)).filter(Boolean)
+        : [];
+
+      // Programmatic evidence-to-claim alignment guard:
+      // Downgrade unsupported claims, contextual-only "Verified findings", and pre-range "recent" labels.
+      const remappedFindings = rawRemappedFindings.map((finding) =>
+        enforceFindingEvidenceAlignment(finding, finalSources, replyInArabic)
+      );
+      validateCitationConsistency([remappedSummary, remappedAnalysis, ...remappedFindings], finalSources.length);
+
+      rateLimitCooldownUntil = 0;
+      if (usedModel === MODEL_ID) {
+        primaryModelCooldownUntil = 0;
+      }
+      lastFallbackCode = null;
+      lastErrorStatus = null;
+      lastModelUsed = usedModel;
+
+      res.json({
+        source: 'gemini',
+        model: usedModel,
+        brief: {
+          id: `brief-${randomUUID()}`,
+          query,
+          scope,
+          depth,
+          createdAt: new Date().toISOString(),
+          language: replyInArabic ? 'ar' : 'en',
+          saved: false,
+          source: 'gemini',
+          summary: remappedSummary,
+          analysis: remappedAnalysis,
+          findings: remappedFindings,
+          comparison: normalizeComparisonRows(parsed.comparison),
+          followUps: Array.isArray(parsed.followUps)
+            ? parsed.followUps.map((f) => String(f).trim()).filter(Boolean)
+            : [],
+          sources: finalSources,
+          dateRangeLabel: dateRange.label,
+          insufficientSourcesNotice,
+          sourceDiagnostics: finalDiagnostics,
+        },
+      });
+    } catch (err) {
+      const formatted = formatError(err, language);
+      lastFallbackCode = formatted.code;
+      lastErrorStatus = extractErrorStatus(err) ?? formatted.status;
+      if (formatted.code === 'RATE_LIMIT') {
+        rateLimitCooldownUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+      }
+
+      const status = formatted.code === 'RATE_LIMIT' ? 429 : 503;
+      const errorMessage =
+        formatted.code === 'RATE_LIMIT'
+          ? language === 'ar'
+            ? 'تم تجاوز حصة Gemini API مؤقتاً (429). لم يتم إنشاء تقرير مزيّف — يرجى الانتظار قليلاً ثم إعادة المحاولة.'
+            : 'Gemini API quota or rate limit was reached (429). No placeholder report was generated — please wait briefly and retry.'
+          : formatted.code === 'MISSING_API_KEY'
+          ? language === 'ar'
+            ? 'مفتاح Gemini API غير مُعدّ في Settings > Secrets. يرجى إعداده لتشغيل البحث الفعلي.'
+            : 'GEMINI_API_KEY is not configured in Settings > Secrets. Add it to run real AI research.'
+          : language === 'ar'
+          ? 'تعذّر إكمال البحث الفعلي حالياً بسبب خطأ مؤقت من الخدمة. يرجى إعادة المحاولة.'
+          : 'Real research could not be completed right now due to a temporary service error. Please retry.';
+
+      res.status(status).json({
+        code: formatted.code,
+        retryable: formatted.code !== 'MISSING_API_KEY',
+        message: errorMessage,
+      });
+    }
+  });
+
+  app.post('/api/ai/focus-plan', async (req, res) => {
+    const body = req.body ?? {};
+    const language: Language = body.language === 'ar' ? 'ar' : 'en';
+    const rawTasks = Array.isArray(body.tasks) ? body.tasks : [];
+    const openTasks: OpenTaskInput[] = rawTasks
+      .filter((item: unknown) => typeof item === 'object' && item !== null && !(item as { completed?: boolean }).completed)
+      .slice(0, 12)
+      .map((item: { title?: unknown; priority?: unknown; dueDate?: unknown }) => ({
+        title: String(item.title ?? '').slice(0, 140),
+        priority: String(item.priority ?? 'medium'),
+        dueDate: String(item.dueDate ?? ''),
+      }))
+      .filter((item: OpenTaskInput) => item.title.length > 0);
+
+    if (openTasks.length === 0) {
+      res.json({
+        source: 'gemini',
+        slots: [
+          language === 'ar'
+            ? 'لا توجد مهام مفتوحة حالياً. أضف هدفاً جديداً لتكوين خطة تركيز.'
+            : 'No open tasks right now. Add a priority task to build a focus schedule.',
+        ],
+      });
+      return;
+    }
+
+    if (isCooldownActive()) {
+      const formatted = formatError(new Error('COOLDOWN_429'), language);
+      res.json({
+        source: 'demo',
+        notice: formatted.message,
+        slots: buildFallbackFocusPlan(openTasks, language),
+      });
+      return;
+    }
+
+    try {
+      const ai = getGeminiClient();
+      const candidates = getCandidateModels();
+      let rawText = '';
+      let usedModel = MODEL_ID;
+
+      for (const candidateModel of candidates) {
+        try {
+          const interaction = await withTimeout(
+            ai.interactions.create(
+              {
+                model: candidateModel,
+                input: `Prioritize these open tasks into a balanced, realistic daily time-blocked focus schedule (up to 4 blocks, formatted like "09:00 – 10:30 · Focus — <task>"). Language: ${language === 'ar' ? 'Arabic' : 'English'}.\n\nTasks:\n${JSON.stringify(openTasks)}`,
+                system_instruction: 'Return concise, practical time-blocked focus items strictly following the JSON schema.',
+                generation_config: { thinking_level: 'minimal' },
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      slots: {
+                        type: 'array',
+                        items: { type: 'string' },
+                        description: 'Ordered time-blocked focus schedule entries.',
+                      },
+                    },
+                    required: ['slots'],
+                  },
+                },
+                store: false,
+              },
+              NO_RETRY_OPTIONS(UPSTREAM_JSON_TIMEOUT_MS)
+            ),
+            UPSTREAM_JSON_TIMEOUT_MS
+          );
+
+          rawText = interaction.output_text?.trim() || '{"slots":[]}';
+          usedModel = candidateModel;
+          break;
+        } catch (modelErr) {
+          logUpstreamError('/api/ai/focus-plan', candidateModel, modelErr);
+          const errFormatted = formatError(modelErr, language);
+          if (candidateModel === MODEL_ID && errFormatted.code === 'RATE_LIMIT') {
+            primaryModelCooldownUntil = Date.now() + PRIMARY_MODEL_COOLDOWN_MS;
+            continue;
+          }
+          throw modelErr;
+        }
+      }
+
+      const parsed = JSON.parse(rawText || '{"slots":[]}') as { slots?: string[] };
+      rateLimitCooldownUntil = 0;
+      if (usedModel === MODEL_ID) {
+        primaryModelCooldownUntil = 0;
+      }
+      lastFallbackCode = null;
+      lastErrorStatus = null;
+      lastModelUsed = usedModel;
+
+      res.json({
+        source: 'gemini',
+        model: usedModel,
+        slots: Array.isArray(parsed.slots) ? parsed.slots : buildFallbackFocusPlan(openTasks, language),
+      });
+    } catch (err) {
+      const formatted = formatError(err, language);
+      lastFallbackCode = formatted.code;
+      lastErrorStatus = extractErrorStatus(err) ?? formatted.status;
+      if (formatted.code === 'RATE_LIMIT') {
+        rateLimitCooldownUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+      }
+      res.json({
+        source: 'demo',
+        notice: formatted.message,
+        slots: buildFallbackFocusPlan(openTasks, language),
+      });
+    }
+  });
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({
+      code: 'NOT_FOUND',
+      message: 'API endpoint not found.',
+    });
+  });
+
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    const distIndexPath = path.join(distPath, 'index.html');
+    if (fs.existsSync(distPath)) {
+      app.use(
+        express.static(distPath, {
+          index: false,
+          setHeaders: (res, filePath) => {
+            if (filePath.endsWith('.html')) {
+              res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+              res.setHeader('Pragma', 'no-cache');
+              res.setHeader('Expires', '0');
+            } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            }
+          },
+        })
+      );
+      app.get('/assets/*', (_req, res) => {
+        res.status(404).type('text/plain').send('Asset not found');
+      });
+      app.get('*', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+        res.sendFile(distIndexPath);
+      });
+    }
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`ORBIT server listening on http://localhost:${PORT} (model: ${MODEL_ID})`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start ORBIT server:', err);
+  process.exit(1);
+});

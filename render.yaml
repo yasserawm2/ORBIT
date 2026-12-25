@@ -1,0 +1,26 @@
+# Render Blueprint for ORBIT (single Web Service serving React/Vite dist/ + Express API).
+# Free plan limitations to keep in mind (verify current terms at https://render.com/pricing):
+# - 512 MB RAM, shared (<1) vCPU, ephemeral filesystem
+# - Spins down after 15 minutes of inactivity (~50-60s cold start on next request)
+# - 750 free instance hours/month and 5 GB/month outbound bandwidth on the Hobby plan
+services:
+  - type: web
+    name: orbit-ai-workspace
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 22.18.0
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        sync: false
+      - key: GEMINI_FALLBACK_MODEL
+        sync: false

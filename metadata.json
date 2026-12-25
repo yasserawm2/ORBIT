@@ -1,0 +1,6 @@
+{
+  "name": "ORBIT",
+  "description": "A mobile-first bilingual AI workspace featuring a central chat assistant, research tools, file analysis, smart tasks, and personal notes with full Arabic RTL and English LTR support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
