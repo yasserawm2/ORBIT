@@ -1,0 +1,577 @@
+rules_version = '2';
+
+// ORBIT Cloud Firestore Security Rules
+// Project: orbit-a9652 | Database: (default) | Edition: Standard | Region: nam5
+// Auth Provider: Email/Password only | File Analysis: 100% local-only (blocked here)
+//
+// IMPORTANT: DO NOT DEPLOY AUTOMATICALLY. Review, test in the Firebase Rules Playground
+// or local Emulator Suite, then publish manually in Firebase Console.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ────────────────────────── Master Default-Deny Gate ──────────────────────────
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ────────────────────────── Reusable Security Primitives ──────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isNonEmptyBoundedStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptBoundedStr(data, field, maxLen) {
+      return !(field in data) || data[field] == null || isBoundedStr(data[field], maxLen);
+    }
+
+    function isOptBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isOptTimestamp(data, field) {
+      return !(field in data) || data[field] == null || data[field] is timestamp;
+    }
+
+    function isOptEnum(data, field, allowed) {
+      return !(field in data) || data[field] == null || data[field] in allowed;
+    }
+
+    function isOptStrList(data, field, maxItems) {
+      return !(field in data)
+        || (data[field] is list
+            && data[field].size() <= maxItems
+            && (data[field].size() == 0 || data[field][0] is string));
+    }
+
+    function isBoundedListQuery(maxLimit) {
+      return request.query.limit != null && request.query.limit >= 1 && request.query.limit <= maxLimit;
+    }
+
+    // Option B deletion lock: reads parent /users/{userId} state (1 billed read per
+    // separate write request; cached within a single batch/transaction evaluation).
+    function isAccountActive(userId) {
+      let profile = get(/databases/$(database)/documents/users/$(userId));
+      return profile != null && profile.data.deletionState == 'active';
+    }
+
+    // Allows deletes only while account is active or actively deleting; blocks stale JWT
+    // deletes once the zero-PII 'deleted' tombstone is locked in place.
+    function isAccountNotDeleted(userId) {
+      let profile = get(/databases/$(database)/documents/users/$(userId));
+      return profile != null && profile.data.deletionState in ['active', 'deleting'];
+    }
+
+    function hasValidCommonCreate(userId) {
+      return incoming().ownerId == userId
+        && incoming().createdAt is timestamp
+        && incoming().updatedAt is timestamp
+        && incoming().clientUpdatedAt is int
+        && isOptTimestamp(incoming(), 'deletedAt')
+        && isOptBoundedStr(incoming(), 'originLocalId', 128)
+        && isOptBoundedStr(incoming(), 'migrationKey', 128);
+    }
+
+    function keepsImmutableCommon() {
+      return incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().get('originLocalId', null) == existing().get('originLocalId', null)
+        && incoming().get('migrationKey', null) == existing().get('migrationKey', null)
+        && incoming().updatedAt is timestamp
+        && incoming().clientUpdatedAt is int
+        && isOptTimestamp(incoming(), 'deletedAt');
+    }
+
+    // ────────────────────────── User Profile & Deletion Lock ──────────────────────
+    match /users/{userId} {
+      function isValidActiveProfile(d) {
+        return d.keys().hasAll(['uid', 'deletionState', 'schemaVersion', 'createdAt', 'updatedAt'])
+          && d.keys().hasOnly([
+            'uid', 'email', 'displayName', 'language', 'theme', 'appearance',
+            'onboardingDismissed', 'deletionState', 'deletionStartedAt', 'deletedAt',
+            'schemaVersion', 'lastMigrationAt', 'createdAt', 'updatedAt'
+          ])
+          && d.uid == userId
+          && (!( 'email' in d ) || d.email == request.auth.token.email)
+          && isOptBoundedStr(d, 'displayName', 100)
+          && isOptEnum(d, 'language', ['en', 'ar'])
+          && isOptEnum(d, 'theme', ['ocean-blue', 'midnight-black', 'burgundy', 'emerald', 'violet', 'silver'])
+          && isOptEnum(d, 'appearance', ['dark', 'light'])
+          && isOptBool(d, 'onboardingDismissed')
+          && d.deletionState in ['active', 'deleting']
+          && isOptTimestamp(d, 'deletionStartedAt')
+          && isOptTimestamp(d, 'deletedAt')
+          && isOptTimestamp(d, 'lastMigrationAt')
+          && d.schemaVersion == 1
+          && d.createdAt is timestamp
+          && d.updatedAt is timestamp;
+      }
+
+      // Option B zero-PII locked tombstone: strips email, displayName, and preferences
+      // so stale JWT sessions cannot recreate or re-enable the account after deletion.
+      function isValidDeletedTombstone(d) {
+        return d.keys().hasAll(['uid', 'deletionState', 'deletedAt', 'schemaVersion', 'createdAt', 'updatedAt'])
+          && d.keys().hasOnly(['uid', 'deletionState', 'deletionStartedAt', 'deletedAt', 'schemaVersion', 'createdAt', 'updatedAt'])
+          && d.uid == userId
+          && d.deletionState == 'deleted'
+          && d.deletedAt is timestamp
+          && isOptTimestamp(d, 'deletionStartedAt')
+          && d.schemaVersion == 1
+          && d.createdAt is timestamp
+          && d.updatedAt is timestamp;
+      }
+
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false; // Never allow enumerating user accounts
+
+      // Create only permitted once in 'active' state (existing tombstone blocks recreation)
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidActiveProfile(incoming())
+        && incoming().deletionState == 'active'
+        && incoming().get('deletionStartedAt', null) == null
+        && incoming().get('deletedAt', null) == null;
+
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().schemaVersion == existing().schemaVersion
+        && (
+          // Action 1: Normal profile & preferences update (only while active)
+          (existing().deletionState == 'active'
+            && incoming().deletionState == 'active'
+            && isValidActiveProfile(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'email', 'displayName', 'language', 'theme', 'appearance',
+              'onboardingDismissed', 'lastMigrationAt', 'updatedAt'
+            ]))
+          ||
+          // Action 2: One-way deletion lock (active -> deleting; irreversible)
+          (existing().deletionState == 'active'
+            && incoming().deletionState == 'deleting'
+            && incoming().deletionStartedAt is timestamp
+            && isValidActiveProfile(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'deletionState', 'deletionStartedAt', 'updatedAt'
+            ]))
+          ||
+          // Action 3: Final zero-PII tombstone transition (deleting -> deleted; irreversible)
+          (existing().deletionState == 'deleting'
+            && incoming().deletionState == 'deleted'
+            && isValidDeletedTombstone(incoming()))
+        );
+
+      // Option B retains the zero-PII locked tombstone rather than deleting /users/{uid}
+      allow delete: if false;
+
+      // ────────────────────────── Conversations ──────────────────────────
+      match /conversations/{threadId} {
+        function isValidConversation(d) {
+          return d.keys().hasAll([
+              'ownerId', 'title', 'pinned', 'messageCount',
+              'lastMessagePreview', 'lastMessageRole',
+              'createdAt', 'updatedAt', 'clientUpdatedAt'
+            ])
+            && d.keys().hasOnly([
+              'ownerId', 'title', 'pinned', 'messageCount',
+              'lastMessagePreview', 'lastMessageRole',
+              'originLocalId', 'migrationKey',
+              'createdAt', 'updatedAt', 'clientUpdatedAt', 'deletedAt'
+            ])
+            && isNonEmptyBoundedStr(d.title, 160)
+            && d.pinned is bool
+            && d.messageCount is int && d.messageCount >= 0 && d.messageCount <= 10000
+            && isBoundedStr(d.lastMessagePreview, 240)
+            && d.lastMessageRole in ['user', 'assistant', 'none'];
+        }
+
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(threadId);
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == userId
+          && isBoundedListQuery(100);
+        allow create: if isOwner(userId)
+          && isValidId(userId) && isValidId(threadId)
+          && hasValidCommonCreate(userId)
+          && isValidConversation(incoming())
+          && isAccountActive(userId);
+        allow update: if isOwner(userId)
+          && isValidId(userId) && isValidId(threadId)
+          && isValidConversation(incoming())
+          && keepsImmutableCommon()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'pinned', 'messageCount', 'lastMessagePreview',
+            'lastMessageRole', 'deletedAt', 'updatedAt', 'clientUpdatedAt'
+          ])
+          && isAccountActive(userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(threadId) && isAccountNotDeleted(userId);
+
+        // ────────────────────── Messages (Append-Only) ──────────────────────
+        match /messages/{messageId} {
+          function isValidMessage(d) {
+            return d.keys().hasAll([
+                'ownerId', 'threadId', 'role', 'mode', 'content',
+                'orderIndex', 'createdAt', 'updatedAt', 'clientUpdatedAt'
+              ])
+              && d.keys().hasOnly([
+                'ownerId', 'threadId', 'role', 'mode', 'content',
+                'attachedFileName', 'suggestions', 'savedToNotes',
+                'isError', 'source', 'fallbackNotice', 'orderIndex',
+                'originLocalId', 'migrationKey',
+                'createdAt', 'updatedAt', 'clientUpdatedAt', 'deletedAt'
+              ])
+              && d.threadId == threadId
+              && d.role in ['user', 'assistant']
+              && d.mode in ['general', 'research', 'analyze', 'plan']
+              && isBoundedStr(d.content, 64000)
+              && isOptBoundedStr(d, 'attachedFileName', 180)
+              && isOptStrList(d, 'suggestions', 6)
+              && isOptBool(d, 'savedToNotes')
+              && isOptBool(d, 'isError')
+              && isOptEnum(d, 'source', ['gemini', 'demo'])
+              && isOptBoundedStr(d, 'fallbackNotice', 400)
+              && d.orderIndex is int && d.orderIndex >= 0 && d.orderIndex <= 50000;
+          }
+
+          allow get: if isOwner(userId) && isValidId(userId) && isValidId(threadId) && isValidId(messageId);
+          allow list: if isOwner(userId)
+            && resource.data.ownerId == userId
+            && resource.data.threadId == threadId
+            && isBoundedListQuery(100);
+          allow create: if isOwner(userId)
+            && isValidId(userId) && isValidId(threadId) && isValidId(messageId)
+            && hasValidCommonCreate(userId)
+            && isValidMessage(incoming())
+            && isAccountActive(userId);
+          // Finalized messages are immutable except savedToNotes and soft-delete fields
+          allow update: if isOwner(userId)
+            && isValidId(userId) && isValidId(threadId) && isValidId(messageId)
+            && isValidMessage(incoming())
+            && keepsImmutableCommon()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'savedToNotes', 'deletedAt', 'updatedAt', 'clientUpdatedAt'
+            ])
+            && isAccountActive(userId);
+          allow delete: if isOwner(userId) && isValidId(userId) && isValidId(threadId) && isValidId(messageId) && isAccountNotDeleted(userId);
+        }
+      }
+
+      // ────────────────────────── Research Briefs ──────────────────────────
+      match /researchBriefs/{briefId} {
+        function isValidBrief(d) {
+          return d.keys().hasAll([
+              'ownerId', 'query', 'scope', 'depth', 'language',
+              'summary', 'findings', 'comparison', 'followUps',
+              'sources', 'sourcesOverflow', 'saved',
+              'createdAt', 'updatedAt', 'clientUpdatedAt'
+            ])
+            && d.keys().hasOnly([
+              'ownerId', 'query', 'scope', 'depth', 'language',
+              'summary', 'findings', 'analysis', 'comparison', 'followUps',
+              'sources', 'sourcesOverflow', 'dateRangeLabel',
+              'insufficientSourcesNotice', 'sourceDiagnostics',
+              'saved', 'source', 'originLocalId', 'migrationKey',
+              'createdAt', 'updatedAt', 'clientUpdatedAt', 'deletedAt'
+            ])
+            && isNonEmptyBoundedStr(d.query, 500)
+            && d.scope in ['all', 'market', 'technical', 'academic', 'strategy']
+            && d.depth in ['brief', 'deep']
+            && d.language in ['en', 'ar']
+            && isBoundedStr(d.summary, 6000)
+            && d.findings is list && d.findings.size() <= 30
+            && isOptBoundedStr(d, 'analysis', 20000)
+            && d.comparison is list && d.comparison.size() <= 20
+            && d.followUps is list && d.followUps.size() <= 12
+            && d.sources is list && d.sources.size() <= 25
+            && d.sourcesOverflow is bool
+            && isOptBoundedStr(d, 'dateRangeLabel', 120)
+            && isOptBoundedStr(d, 'insufficientSourcesNotice', 1000)
+            && (!( 'sourceDiagnostics' in d ) || d.sourceDiagnostics == null || (d.sourceDiagnostics is map && d.sourceDiagnostics.keys().size() <= 10))
+            && d.saved is bool
+            && isOptEnum(d, 'source', ['gemini', 'demo']);
+        }
+
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(briefId);
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == userId
+          && isBoundedListQuery(50);
+        allow create: if isOwner(userId)
+          && isValidId(userId) && isValidId(briefId)
+          && hasValidCommonCreate(userId)
+          && isValidBrief(incoming())
+          && isAccountActive(userId);
+        allow update: if isOwner(userId)
+          && isValidId(userId) && isValidId(briefId)
+          && isValidBrief(incoming())
+          && keepsImmutableCommon()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'saved', 'sourcesOverflow', 'deletedAt', 'updatedAt', 'clientUpdatedAt'
+          ])
+          && isAccountActive(userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(briefId) && isAccountNotDeleted(userId);
+
+        // ────────────────────── Overflow Research Sources ──────────────────────
+        match /sources/{sourceId} {
+          function isValidResearchSource(d) {
+            return d.keys().hasAll([
+                'ownerId', 'briefId', 'sourceIndex', 'title', 'publisher',
+                'year', 'relevance', 'createdAt', 'updatedAt', 'clientUpdatedAt'
+              ])
+              && d.keys().hasOnly([
+                'ownerId', 'briefId', 'sourceIndex', 'title', 'publisher', 'year',
+                'relevance', 'url', 'originalUrl', 'doiUrl', 'authors', 'doi',
+                'sourceType', 'evidenceTier', 'doiVerification',
+                'originLocalId', 'migrationKey',
+                'createdAt', 'updatedAt', 'clientUpdatedAt', 'deletedAt'
+              ])
+              && d.briefId == briefId
+              && d.sourceIndex is int && d.sourceIndex >= 0 && d.sourceIndex <= 200
+              && isNonEmptyBoundedStr(d.title, 500)
+              && isBoundedStr(d.publisher, 240)
+              && isBoundedStr(d.year, 16)
+              && isBoundedStr(d.relevance, 1000)
+              && isOptBoundedStr(d, 'url', 1000)
+              && isOptBoundedStr(d, 'originalUrl', 1000)
+              && isOptBoundedStr(d, 'doiUrl', 300)
+              && isOptBoundedStr(d, 'doi', 160)
+              && isOptStrList(d, 'authors', 30)
+              && isOptEnum(d, 'sourceType', ['peer_reviewed', 'institution', 'preprint', 'encyclopedia', 'web'])
+              && isOptEnum(d, 'evidenceTier', ['direct', 'supporting', 'contextual', 'excluded'])
+              && isOptEnum(d, 'doiVerification', ['verified_match', 'metadata_mismatch', 'not_found', 'unavailable']);
+          }
+
+          allow get: if isOwner(userId) && isValidId(userId) && isValidId(briefId) && isValidId(sourceId);
+          allow list: if isOwner(userId)
+            && resource.data.ownerId == userId
+            && resource.data.briefId == briefId
+            && isBoundedListQuery(100);
+          allow create: if isOwner(userId)
+            && isValidId(userId) && isValidId(briefId) && isValidId(sourceId)
+            && hasValidCommonCreate(userId)
+            && isValidResearchSource(incoming())
+            && isAccountActive(userId);
+          allow update: if isOwner(userId)
+            && isValidId(userId) && isValidId(briefId) && isValidId(sourceId)
+            && isValidResearchSource(incoming())
+            && keepsImmutableCommon()
+            && incoming().briefId == existing().briefId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'deletedAt', 'updatedAt', 'clientUpdatedAt'
+            ])
+            && isAccountActive(userId);
+          allow delete: if isOwner(userId) && isValidId(userId) && isValidId(briefId) && isValidId(sourceId) && isAccountNotDeleted(userId);
+        }
+      }
+
+      // ────────────────────────── Smart Tasks ──────────────────────────
+      match /tasks/{taskId} {
+        function isValidTask(d) {
+          return d.keys().hasAll([
+              'ownerId', 'title', 'priority', 'category', 'dueDate', 'completed',
+              'createdAt', 'updatedAt', 'clientUpdatedAt'
+            ])
+            && d.keys().hasOnly([
+              'ownerId', 'title', 'notes', 'priority', 'category', 'dueDate',
+              'completed', 'source', 'originLocalId', 'migrationKey',
+              'createdAt', 'updatedAt', 'clientUpdatedAt', 'deletedAt'
+            ])
+            && isNonEmptyBoundedStr(d.title, 240)
+            && isOptBoundedStr(d, 'notes', 4000)
+            && d.priority in ['low', 'medium', 'high']
+            && d.category in ['focus', 'research', 'files', 'followup']
+            && isBoundedStr(d.dueDate, 32)
+            && d.completed is bool
+            && isOptBoundedStr(d, 'source', 120);
+        }
+
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(taskId);
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == userId
+          && isBoundedListQuery(100);
+        allow create: if isOwner(userId)
+          && isValidId(userId) && isValidId(taskId)
+          && hasValidCommonCreate(userId)
+          && isValidTask(incoming())
+          && isAccountActive(userId);
+        allow update: if isOwner(userId)
+          && isValidId(userId) && isValidId(taskId)
+          && isValidTask(incoming())
+          && keepsImmutableCommon()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'notes', 'priority', 'category', 'dueDate',
+            'completed', 'source', 'deletedAt', 'updatedAt', 'clientUpdatedAt'
+          ])
+          && isAccountActive(userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(taskId) && isAccountNotDeleted(userId);
+      }
+
+      // ────────────────────────── Workspace Notes ──────────────────────────
+      match /notes/{noteId} {
+        function isValidNote(d) {
+          return d.keys().hasAll([
+              'ownerId', 'title', 'content', 'category',
+              'createdAt', 'updatedAt', 'clientUpdatedAt'
+            ])
+            && d.keys().hasOnly([
+              'ownerId', 'title', 'content', 'category',
+              'originLocalId', 'migrationKey',
+              'createdAt', 'updatedAt', 'clientUpdatedAt', 'deletedAt'
+            ])
+            && isBoundedStr(d.title, 200)
+            && isBoundedStr(d.content, 32000)
+            && d.category in ['general', 'research', 'meeting', 'idea'];
+        }
+
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(noteId);
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == userId
+          && isBoundedListQuery(100);
+        allow create: if isOwner(userId)
+          && isValidId(userId) && isValidId(noteId)
+          && hasValidCommonCreate(userId)
+          && isValidNote(incoming())
+          && isAccountActive(userId);
+        allow update: if isOwner(userId)
+          && isValidId(userId) && isValidId(noteId)
+          && isValidNote(incoming())
+          && keepsImmutableCommon()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'content', 'category', 'deletedAt', 'updatedAt', 'clientUpdatedAt'
+          ])
+          && isAccountActive(userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(noteId) && isAccountNotDeleted(userId);
+      }
+
+      // ────────────────────────── Migration Receipts ──────────────────────────
+      match /migrations/{migrationKey} {
+        function hasAllSixKeys(m) {
+          return m is map
+            && m.keys().hasAll(['conversations', 'messages', 'researchBriefs', 'researchSources', 'tasks', 'notes'])
+            && m.keys().hasOnly(['conversations', 'messages', 'researchBriefs', 'researchSources', 'tasks', 'notes']);
+        }
+
+        function hasValidSixCounts(m) {
+          return hasAllSixKeys(m)
+            && m.conversations is int && m.conversations >= 0 && m.conversations <= 100000
+            && m.messages is int && m.messages >= 0 && m.messages <= 100000
+            && m.researchBriefs is int && m.researchBriefs >= 0 && m.researchBriefs <= 100000
+            && m.researchSources is int && m.researchSources >= 0 && m.researchSources <= 100000
+            && m.tasks is int && m.tasks >= 0 && m.tasks <= 100000
+            && m.notes is int && m.notes >= 0 && m.notes <= 100000;
+        }
+
+        function isSha256Hex(v) {
+          return v is string && v.size() == 64 && v.matches('^[a-f0-9]{64}$');
+        }
+
+        function hasValidSixChecksums(m) {
+          return hasAllSixKeys(m)
+            && isSha256Hex(m.conversations)
+            && isSha256Hex(m.messages)
+            && isSha256Hex(m.researchBriefs)
+            && isSha256Hex(m.researchSources)
+            && isSha256Hex(m.tasks)
+            && isSha256Hex(m.notes);
+        }
+
+        function countsMatch(a, b) {
+          return a.conversations == b.conversations
+            && a.messages == b.messages
+            && a.researchBriefs == b.researchBriefs
+            && a.researchSources == b.researchSources
+            && a.tasks == b.tasks
+            && a.notes == b.notes;
+        }
+
+        function isValidMigrationReceipt(d) {
+          return d.keys().hasAll([
+              'ownerId', 'sessionMode', 'deviceSessionId', 'status',
+              'expectedCounts', 'collectionChecksums', 'manifestChecksum',
+              'schemaVersion', 'startedAt'
+            ])
+            && d.keys().hasOnly([
+              'ownerId', 'sessionMode', 'deviceSessionId', 'status',
+              'expectedCounts', 'verifiedCounts', 'collectionChecksums',
+              'manifestChecksum', 'schemaVersion', 'startedAt', 'verifiedAt', 'errorCode'
+            ])
+            && d.ownerId == userId
+            && d.sessionMode in ['legacy', 'isolated']
+            && isNonEmptyBoundedStr(d.deviceSessionId, 80)
+            && d.status in ['in_progress', 'completed_client_verified', 'failed', 'rolled_back']
+            && hasValidSixCounts(d.expectedCounts)
+            && hasValidSixChecksums(d.collectionChecksums)
+            && (!( 'verifiedCounts' in d ) || d.verifiedCounts == null || hasValidSixCounts(d.verifiedCounts))
+            && isSha256Hex(d.manifestChecksum)
+            && d.schemaVersion == 1
+            && d.startedAt is timestamp
+            && isOptTimestamp(d, 'verifiedAt')
+            && isOptBoundedStr(d, 'errorCode', 64);
+        }
+
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(migrationKey);
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == userId
+          && isBoundedListQuery(25);
+        allow create: if isOwner(userId)
+          && isValidId(userId) && isValidId(migrationKey)
+          && isValidMigrationReceipt(incoming())
+          && incoming().status == 'in_progress'
+          && incoming().get('verifiedAt', null) == null
+          && incoming().get('verifiedCounts', null) == null
+          && isAccountActive(userId);
+        allow update: if isOwner(userId)
+          && isValidId(userId) && isValidId(migrationKey)
+          && isValidMigrationReceipt(incoming())
+          && isAccountActive(userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().sessionMode == existing().sessionMode
+          && incoming().deviceSessionId == existing().deviceSessionId
+          && incoming().expectedCounts == existing().expectedCounts
+          && incoming().collectionChecksums == existing().collectionChecksums
+          && incoming().manifestChecksum == existing().manifestChecksum
+          && incoming().schemaVersion == existing().schemaVersion
+          && incoming().startedAt == existing().startedAt
+          && (
+            (existing().status == 'in_progress'
+              && incoming().status == 'completed_client_verified'
+              && incoming().verifiedCounts is map
+              && countsMatch(incoming().expectedCounts, incoming().verifiedCounts)
+              && incoming().verifiedAt is timestamp)
+            ||
+            (existing().status == 'in_progress'
+              && incoming().status in ['failed', 'rolled_back']
+              && incoming().get('verifiedAt', null) == null)
+            ||
+            (existing().status == 'failed'
+              && incoming().status in ['in_progress', 'rolled_back'])
+            ||
+            (existing().status == 'completed_client_verified'
+              && incoming().status == 'rolled_back')
+          );
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(migrationKey) && isAccountNotDeleted(userId);
+      }
+    }
+  }
+}

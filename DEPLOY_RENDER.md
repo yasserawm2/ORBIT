@@ -7,7 +7,7 @@ ORBIT runs as a **single Node.js web service**: Express serves both the built Re
 - **Runtime:** Node (`>=22.18.0`, set in `package.json` `engines.node` and `render.yaml`)
 - **Build Command:** `npm install --include=dev && npm run build`
   - `--include=dev` is required because `NODE_ENV=production` skips Vite/TypeScript dev dependencies during `npm install`.
-  - Uses `npm install` (not `npm ci`) because this repository does not contain a `package-lock.json`.
+  - Uses `npm install --include=dev` to stay compatible across both npm and environments carrying `package-lock.json` and `bun.lock`.
 - **Start Command:** `npm start` (runs `node server.ts`, binding to `0.0.0.0` and `process.env.PORT`)
 - **Health Check Path:** `/api/health`
 
@@ -49,3 +49,22 @@ Check Render’s current pricing page before relying on the free tier for produc
 - Your existing Development and Shared Preview data is **not deleted or modified**.
 - Because the new Render URL is a separate browser origin, every visitor opening it automatically starts with a clean, isolated **Fresh User Session** (empty chats, files, notes, tasks, and briefs).
 - To keep a copy of your existing workspace data before moving, click **Export Backup** inside ORBIT’s **Workspace** view on your current URL.
+
+## 6. Optional Firebase Integration (Project `orbit-a9652`)
+
+ORBIT targets your existing Firebase project **`orbit-a9652`** with database **`(default)`**, **Standard Edition**, region **`nam5` (United States)**, **Email/Password Auth only** (no Google Sign-In), and **Spark (no-cost)** billing.
+
+- **Public Client Env Vars (build-time on Render!):** `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`, `VITE_FIREBASE_MESSAGING_SENDER_ID`. Because Vite embeds `VITE_*` variables during `npm run build`, changing them requires a manual redeploy on Render.
+- **Runtime Kill Switch (no rebuild needed):** `CLOUD_SYNC_ENABLED` (default **`false`**) and `AUTH_ENABLED` (default **`true`**) are served live by `GET /api/config/runtime` with `Cache-Control: no-store, private`. Keep `CLOUD_SYNC_ENABLED=false` until `firestore.rules` and `firestore.indexes.json` are reviewed, tested in Firebase Rules Playground, and manually deployed.
+- **Never** add `firebase-admin` or service-account private keys to the frontend or Render client env vars.
+- **File Analysis** remains **100% local-only** and is never sent to Firestore or cloud storage.
+
+## 7. Pre-Launch Firebase Checklist & Rollback
+
+1. In Firebase Console → **Authentication → Sign-in method**, confirm **Email/Password** is enabled and **Google / Anonymous / Phone** remain disabled.
+2. In Firebase Console → **Authentication → Settings → Authorized domains**, add your Render domain (`<your-service>.onrender.com`) and any custom domain.
+3. Review and test `/firestore.rules` and `/firestore.indexes.json` using Firebase Console **Rules Playground** (see `/security_spec.md`), then deploy manually when ready.
+4. Set `VITE_FIREBASE_API_KEY` and companion `VITE_FIREBASE_*` values in Render, trigger a rebuild, and test Sign Up / Sign In / Password Reset / Sign Out with a dedicated test account.
+5. Only after verification, optionally flip `CLOUD_SYNC_ENABLED=true` (restarts runtime config without a code change).
+6. **Emergency Rollback:** Set `CLOUD_SYNC_ENABLED=false` in Render Environment immediately to pause cloud sync across clients while preserving 100% of local data; if needed, roll back the Render deploy to the previous commit.
+

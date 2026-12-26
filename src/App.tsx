@@ -7,6 +7,7 @@ import { NavigationShell } from './components/NavigationShell';
 import { ResearchView } from './components/ResearchView';
 import { TasksView } from './components/TasksView';
 import { WorkspaceView } from './components/WorkspaceView';
+import { OrbitAuthProvider } from './contexts/OrbitAuthContext';
 import { TRANSLATIONS } from './data/translations';
 import { useOrbitStore } from './hooks/useOrbitStore';
 import { streamOrbitChat } from './services/aiClient';
@@ -490,7 +491,8 @@ export default function App() {
   const openTaskCount = store.tasks.filter((x) => !x.completed).length;
 
   return (
-    <NavigationShell
+    <OrbitAuthProvider>
+      <NavigationShell
       activeSection={activeSection}
       onNavigate={setActiveSection}
       language={store.language}
@@ -618,6 +620,10 @@ export default function App() {
           t={t}
           language={store.language}
           onToggleLanguage={store.toggleLanguage}
+          theme={store.theme}
+          appearance={store.appearance}
+          onSelectTheme={store.setTheme}
+          onSelectAppearance={store.setAppearance}
           threads={store.threads}
           briefs={store.briefs}
           files={store.files}
@@ -645,6 +651,7 @@ export default function App() {
             setActiveThreadId(firstId);
             showToast(t.common.dataReset);
           }}
+          onNotify={showToast}
         />
       )}
 
@@ -670,11 +677,12 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-[calc(72px+max(0.5rem,env(safe-area-inset-bottom,0px)))] lg:bottom-6 start-1/2 -translate-x-1/2 rtl:translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] text-center px-4 py-2.5 rounded-xl bg-[#16223E] border border-[#6366F1]/40 text-xs sm:text-sm font-medium text-[#F4F7FC] shadow-lg animate-fade-up"
+          className="fixed bottom-[calc(72px+max(0.5rem,env(safe-area-inset-bottom,0px)))] lg:bottom-6 start-1/2 -translate-x-1/2 rtl:translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] text-center px-4 py-2.5 rounded-xl bg-[var(--orbit-elevated)] border border-[var(--orbit-accent)] text-xs sm:text-sm font-medium text-[var(--orbit-text)] shadow-lg animate-fade-up"
         >
           {toast.message}
         </div>
       )}
     </NavigationShell>
+    </OrbitAuthProvider>
   );
 }

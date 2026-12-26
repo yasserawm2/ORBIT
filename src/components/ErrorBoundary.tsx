@@ -57,14 +57,14 @@ export class ErrorBoundary extends React.Component<
     return (
       <div
         role="alert"
-        className="min-h-screen bg-[#070B17] text-[#F4F7FC] flex items-center justify-center p-6"
+        className="min-h-screen bg-[var(--orbit-bg)] text-[var(--orbit-text)] flex items-center justify-center p-6"
       >
-        <div className="w-full max-w-md rounded-2xl bg-[#0D1426] border border-[#94A3B8]/20 p-6 space-y-4">
+        <div className="w-full max-w-md rounded-2xl bg-[var(--orbit-surface)] border border-[var(--orbit-border-strong)] p-6 space-y-4">
           <div className="space-y-1.5">
-            <h1 className="font-display text-xl font-semibold text-[#F4F7FC]">
+            <h1 className="font-display text-xl font-semibold text-[var(--orbit-text)]">
               {isAr ? 'تعذّر عرض ORBIT' : 'ORBIT encountered a display error'}
             </h1>
-            <p className="text-sm text-[#9BAAC4] leading-relaxed">
+            <p className="text-sm text-[var(--orbit-text-secondary)] leading-relaxed">
               {isAr
                 ? 'حدث خطأ غير متوقع أثناء تشغيل الواجهة. يمكنك إعادة التحميل أو إعادة تعيين البيانات المؤقتة.'
                 : 'Something went wrong while rendering the interface. You can reload the page or reset cached workspace data.'}
@@ -74,7 +74,7 @@ export class ErrorBoundary extends React.Component<
           {this.state.message && (
             <p
               dir="ltr"
-              className="rounded-xl bg-[#070B17] border border-[#94A3B8]/14 px-3.5 py-2.5 text-xs font-mono text-[#FCA5A5] break-words"
+              className="rounded-xl bg-[var(--orbit-danger-bg)] border border-[var(--orbit-danger-border)] px-3.5 py-2.5 text-xs font-mono text-[var(--orbit-danger-text)] break-words"
             >
               {this.state.message}
             </p>
@@ -84,14 +84,14 @@ export class ErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={this.handleReload}
-              className="min-h-[42px] px-4 rounded-xl bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] text-white text-sm font-medium cursor-pointer"
+              className="min-h-[42px] px-4 rounded-xl orbit-btn-primary text-sm font-medium cursor-pointer"
             >
               {isAr ? 'إعادة التحميل' : 'Reload App'}
             </button>
             <button
               type="button"
               onClick={this.handleResetAndReload}
-              className="min-h-[42px] px-4 rounded-xl border border-[#94A3B8]/20 bg-[#070B17] text-sm font-medium text-[#DCE4F4] cursor-pointer"
+              className="min-h-[42px] px-4 rounded-xl orbit-btn-secondary text-sm font-medium cursor-pointer"
             >
               {isAr ? 'إعادة تعيين البيانات المحلية' : 'Reset Cached Data'}
             </button>

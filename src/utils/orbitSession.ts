@@ -26,6 +26,8 @@ export interface OrbitSessionKeys {
   notes: string;
   activeBrief: string;
   onboarding: string;
+  theme: string;
+  appearance: string;
   idbThreadsKey: string;
 }
 
@@ -45,6 +47,8 @@ export const LEGACY_STORAGE_KEYS: OrbitSessionKeys = {
   notes: 'orbit_notes_v1',
   activeBrief: 'orbit_active_brief_v1',
   onboarding: 'orbit_onboarding_dismissed_v1',
+  theme: 'orbit_theme_v1',
+  appearance: 'orbit_appearance_v1',
   idbThreadsKey: 'conversations',
 };
 
@@ -223,6 +227,8 @@ export function getSessionKeys(session: OrbitSession): OrbitSessionKeys {
     notes: `${prefix}notes`,
     activeBrief: `${prefix}active_brief`,
     onboarding: `${prefix}onboarding_dismissed`,
+    theme: `${prefix}theme`,
+    appearance: `${prefix}appearance`,
     idbThreadsKey: `conversations::${session.sessionId}`,
   };
 }

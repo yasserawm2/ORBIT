@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CheckSquare,
   FileText,
@@ -7,6 +7,8 @@ import {
   Home,
   Info,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Search,
   Trash2,
@@ -14,6 +16,8 @@ import {
 import { TranslationSchema } from '../data/translations';
 import { ChatThread, Language, NavSection } from '../types/orbit';
 import { OrbitLogo } from './OrbitLogo';
+
+const SIDEBAR_STORAGE_KEY = 'orbit_sidebar_collapsed_v1';
 
 interface NavigationShellProps {
   activeSection: NavSection;
@@ -44,6 +48,24 @@ export function NavigationShell({
   openTaskCount,
   children,
 }: NavigationShellProps) {
+  const [isCollapsed, setIsCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(isCollapsed));
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }, [isCollapsed]);
+
+  const isRtl = language === 'ar';
+
   const sidebarNavItems: Array<{
     id: NavSection;
     label: string;
@@ -58,7 +80,7 @@ export function NavigationShell({
     { id: 'workspace', label: t.nav.workspace, icon: FolderKanban },
   ];
 
-  // Bottom 5 thumb-zone destinations for iPhone and Android (Home accessible via logo tap)
+  // Bottom 5 thumb-zone destinations for mobile (Home accessible via logo tap)
   const mobileTabItems: Array<{
     id: NavSection;
     label: string;
@@ -72,39 +94,67 @@ export function NavigationShell({
     { id: 'workspace', label: t.nav.workspace, icon: FolderKanban },
   ];
 
+  const CollapseIcon = isCollapsed ? PanelLeftOpen : PanelLeftClose;
+  const collapseLabel = isCollapsed ? t.nav.expandSidebar : t.nav.collapseSidebar;
+
   return (
-    <div className="min-h-screen bg-[#070B17] text-[#F4F7FC] flex flex-col lg:flex-row">
+    <div className="min-h-screen bg-[var(--orbit-bg)] text-[var(--orbit-text)] flex flex-col lg:flex-row">
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:start-3 focus:z-50 focus:px-4 focus:py-2 focus:rounded-xl focus:bg-[#4F46E5] focus:text-white focus:text-sm focus:font-medium"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:start-3 focus:z-50 focus:px-4 focus:py-2 focus:rounded-xl orbit-btn-primary focus:text-sm focus:font-medium"
       >
         {t.nav.skipToContent}
       </a>
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-[264px] lg:shrink-0 lg:sticky lg:top-0 lg:h-screen border-e border-[#94A3B8]/12 bg-[#090F20]">
-        <div className="px-5 pt-5 pb-4 flex items-center justify-between gap-2">
+
+      {/* Desktop Collapsible Sidebar */}
+      <aside
+        className={`hidden lg:flex lg:flex-col lg:shrink-0 lg:sticky lg:top-0 lg:h-screen border-e border-[var(--orbit-border)] bg-[var(--orbit-sidebar)] transition-[width] duration-200 ease-out ${
+          isCollapsed ? 'lg:w-[72px]' : 'lg:w-[264px]'
+        }`}
+      >
+        <div
+          className={`pt-5 pb-4 flex items-center gap-2 ${
+            isCollapsed ? 'px-2 flex-col justify-center' : 'px-4 justify-between'
+          }`}
+        >
           <button
             type="button"
             onClick={() => onNavigate('home')}
-            className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA] rounded-lg py-1"
+            className="orbit-focus-ring rounded-lg p-1 cursor-pointer"
             aria-label="ORBIT Home"
+            title="ORBIT"
           >
-            <OrbitLogo size={24} />
+            <OrbitLogo size={24} showWordmark={!isCollapsed} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsCollapsed((prev) => !prev)}
+            aria-label={collapseLabel}
+            aria-expanded={!isCollapsed}
+            title={collapseLabel}
+            className="min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] hover:bg-[var(--orbit-hover)] transition-colors cursor-pointer orbit-focus-ring shrink-0"
+          >
+            <CollapseIcon className={`w-4 h-4 ${isRtl ? 'scale-x-[-1]' : ''}`} />
           </button>
         </div>
 
-        <div className="px-4 pb-3">
+        <div className={isCollapsed ? 'px-3 pb-3' : 'px-3.5 pb-3'}>
           <button
             type="button"
             onClick={onNewChat}
-            className="w-full min-h-[42px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] hover:from-[#4338CA] hover:to-[#6D28D9] text-white text-sm font-medium flex items-center justify-center gap-2 transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA] whitespace-nowrap shrink-0 cursor-pointer"
+            title={isCollapsed ? t.nav.newChat : undefined}
+            aria-label={t.nav.newChat}
+            className={`w-full min-h-[42px] rounded-xl orbit-btn-primary text-sm font-medium flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer orbit-focus-ring ${
+              isCollapsed ? 'px-0' : 'px-4'
+            }`}
           >
             <Plus className="w-4 h-4 shrink-0" />
-            <span>{t.nav.newChat}</span>
+            {!isCollapsed && <span>{t.nav.newChat}</span>}
           </button>
         </div>
 
-        <nav className="px-3 py-2 space-y-1" aria-label="Primary">
+        <nav className="px-3 py-1 space-y-1" aria-label="Primary">
           {sidebarNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
@@ -114,101 +164,135 @@ export function NavigationShell({
                 type="button"
                 onClick={() => onNavigate(item.id)}
                 aria-current={active ? 'page' : undefined}
-                className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl text-sm font-medium flex items-center justify-between transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA] ${
+                aria-label={isCollapsed ? item.label : undefined}
+                title={isCollapsed ? item.label : undefined}
+                className={`relative w-full min-h-[40px] rounded-xl text-sm font-medium flex items-center transition-colors duration-150 cursor-pointer orbit-focus-ring ${
+                  isCollapsed ? 'justify-center px-0' : 'justify-between px-3'
+                } ${
                   active
-                    ? 'bg-[#172340] text-[#F4F7FC]'
-                    : 'text-[#9BAAC4] hover:bg-[#111A30] hover:text-[#E2E8F0]'
+                    ? 'bg-[var(--orbit-accent-tint)] text-[var(--orbit-text)]'
+                    : 'text-[var(--orbit-text-secondary)] hover:bg-[var(--orbit-hover)] hover:text-[var(--orbit-text)]'
                 }`}
               >
-                <span className="flex items-center gap-3 min-w-0">
-                  <Icon className={`w-[18px] h-[18px] shrink-0 ${active ? 'text-[#818CF8]' : 'text-[#7384A2]'}`} />
-                  <span className="truncate whitespace-nowrap">{item.label}</span>
+                <span className={`flex items-center min-w-0 ${isCollapsed ? 'justify-center' : 'gap-3'}`}>
+                  <Icon
+                    className={`w-[18px] h-[18px] shrink-0 ${
+                      active ? 'text-[var(--orbit-accent-soft)]' : 'text-[var(--orbit-text-muted)]'
+                    }`}
+                  />
+                  {!isCollapsed && <span className="truncate whitespace-nowrap">{item.label}</span>}
                 </span>
-                {item.count !== undefined && (
-                  <span className="text-xs font-mono tabular-nums text-[#9BAAC4]">{item.count}</span>
+                {!isCollapsed && item.count !== undefined && (
+                  <span className="text-xs font-mono tabular-nums text-[var(--orbit-text-muted)]">
+                    {item.count}
+                  </span>
                 )}
               </button>
             );
           })}
         </nav>
 
-        <div className="mt-4 pt-4 border-t border-[#94A3B8]/10 px-4 flex-1 min-h-0 flex flex-col">
-          <div className="text-xs font-medium text-[#7384A2] px-1 mb-2">
-            {t.nav.recentThreads}
-          </div>
-          <div className="flex-1 overflow-y-auto orbit-scrollbar space-y-1 pb-3">
-            {threads.map((thread) => {
-              const isSelected = activeSection === 'assistant' && activeThreadId === thread.id;
-              return (
-                <div
-                  key={thread.id}
-                  className={`group flex items-center justify-between gap-1 rounded-lg px-2.5 py-2 transition-colors ${
-                    isSelected
-                      ? 'bg-[#172340]/80 text-[#F4F7FC]'
-                      : 'text-[#9BAAC4] hover:bg-[#111A30] hover:text-[#E2E8F0]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSelectThread(thread.id)}
-                    className="flex-1 text-start text-[13px] truncate min-w-0 cursor-pointer focus-visible:outline-none"
+        {!isCollapsed ? (
+          <div className="mt-4 pt-4 border-t border-[var(--orbit-border)] px-3.5 flex-1 min-h-0 flex flex-col">
+            <div className="text-xs font-medium text-[var(--orbit-text-muted)] px-1.5 mb-2">
+              {t.nav.recentThreads}
+            </div>
+            <div className="flex-1 overflow-y-auto orbit-scrollbar space-y-0.5 pb-3">
+              {threads.map((thread) => {
+                const isSelected = activeSection === 'assistant' && activeThreadId === thread.id;
+                return (
+                  <div
+                    key={thread.id}
+                    className={`group flex items-center justify-between gap-1 rounded-lg px-2.5 py-2 transition-colors ${
+                      isSelected
+                        ? 'bg-[var(--orbit-elevated)] text-[var(--orbit-text)]'
+                        : 'text-[var(--orbit-text-secondary)] hover:bg-[var(--orbit-hover)] hover:text-[var(--orbit-text)]'
+                    }`}
                   >
-                    {thread.title}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteThread(thread.id)}
-                    className="opacity-80 lg:opacity-0 lg:group-hover:opacity-100 focus-visible:opacity-100 p-1 text-[#7384A2] hover:text-[#F87171] transition-opacity shrink-0 cursor-pointer"
-                    aria-label={t.assistant.deleteThread}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              );
-            })}
+                    <button
+                      type="button"
+                      onClick={() => onSelectThread(thread.id)}
+                      className="flex-1 text-start text-[13px] truncate min-w-0 cursor-pointer focus-visible:outline-none"
+                    >
+                      {thread.title}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteThread(thread.id)}
+                      className="opacity-70 lg:opacity-0 lg:group-hover:opacity-100 focus-visible:opacity-100 p-1 text-[var(--orbit-text-muted)] hover:text-[var(--orbit-danger)] transition-opacity shrink-0 cursor-pointer"
+                      aria-label={t.assistant.deleteThread}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="flex-1" aria-hidden="true" />
+        )}
 
-        <div className="p-4 border-t border-[#94A3B8]/12 space-y-2">
+        <div className="p-3 border-t border-[var(--orbit-border)] space-y-1.5">
           <button
             type="button"
             onClick={() => onNavigate('about')}
             aria-current={activeSection === 'about' ? 'page' : undefined}
-            className={`w-full min-h-[40px] px-3.5 py-2 rounded-xl text-sm flex items-center gap-2.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA] ${
+            aria-label={isCollapsed ? t.nav.about : undefined}
+            title={isCollapsed ? t.nav.about : undefined}
+            className={`w-full min-h-[38px] rounded-xl text-sm flex items-center transition-colors cursor-pointer orbit-focus-ring ${
+              isCollapsed ? 'justify-center px-0' : 'gap-2.5 px-3'
+            } ${
               activeSection === 'about'
-                ? 'bg-[#172340] text-[#F4F7FC]'
-                : 'text-[#9BAAC4] hover:bg-[#111A30] hover:text-[#E2E8F0]'
+                ? 'bg-[var(--orbit-accent-tint)] text-[var(--orbit-text)]'
+                : 'text-[var(--orbit-text-secondary)] hover:bg-[var(--orbit-hover)] hover:text-[var(--orbit-text)]'
             }`}
           >
-            <Info className={`w-4 h-4 shrink-0 ${activeSection === 'about' ? 'text-[#A78BFA]' : 'text-[#7384A2]'}`} />
-            <span className="whitespace-nowrap">{t.nav.about}</span>
+            <Info
+              className={`w-4 h-4 shrink-0 ${
+                activeSection === 'about' ? 'text-[var(--orbit-accent-soft)]' : 'text-[var(--orbit-text-muted)]'
+              }`}
+            />
+            {!isCollapsed && <span className="whitespace-nowrap truncate">{t.nav.about}</span>}
           </button>
 
           <button
             type="button"
             onClick={onToggleLanguage}
-            className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#94A3B8]/16 bg-[#0D1426] hover:bg-[#15203B] text-sm text-[#DCE4F4] flex items-center justify-between transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA]"
+            aria-label={t.nav.language}
+            title={isCollapsed ? `${t.nav.language}: ${language === 'en' ? 'العربية' : 'EN'}` : undefined}
+            className={`w-full min-h-[40px] rounded-xl orbit-btn-secondary text-sm flex items-center cursor-pointer orbit-focus-ring ${
+              isCollapsed ? 'justify-center px-0' : 'justify-between px-3'
+            }`}
           >
-            <span className="flex items-center gap-2.5">
-              <Globe className="w-4 h-4 text-[#60A5FA] shrink-0" />
-              <span className="whitespace-nowrap">{t.nav.language}</span>
+            <span className={`flex items-center ${isCollapsed ? 'justify-center' : 'gap-2.5'}`}>
+              <Globe className="w-4 h-4 text-[var(--orbit-accent-soft)] shrink-0" />
+              {!isCollapsed && <span className="whitespace-nowrap">{t.nav.language}</span>}
             </span>
-            <span className="text-xs font-medium text-[#A78BFA] whitespace-nowrap">
-              {language === 'en' ? 'العربية' : 'EN'}
-            </span>
+            {!isCollapsed && (
+              <span className="text-xs font-medium text-[var(--orbit-accent-soft)] whitespace-nowrap">
+                {language === 'en' ? 'العربية' : 'EN'}
+              </span>
+            )}
           </button>
+
+          {!isCollapsed && (
+            <p className="pt-1.5 px-1.5 text-[11px] leading-snug text-[var(--orbit-text-muted)]">
+              {t.founderCredit}
+            </p>
+          )}
         </div>
       </aside>
 
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0 min-h-screen">
-        {/* Compact Mobile Top Header (56px content + top safe-area inset) */}
-        <header className="lg:hidden sticky top-0 z-30 pt-safe px-4 orbit-glass border-b border-[#94A3B8]/12">
+        {/* Compact Mobile Top Header (56px + top safe-area inset) */}
+        <header className="lg:hidden sticky top-0 z-30 pt-safe px-4 orbit-glass border-b border-[var(--orbit-border)]">
           <div className="h-14 flex items-center justify-between gap-4">
             <button
               type="button"
               onClick={() => onNavigate('home')}
-              className="min-h-[44px] flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA] rounded-lg"
+              className="min-h-[44px] flex items-center orbit-focus-ring rounded-lg"
               aria-label="ORBIT Home"
             >
               <OrbitLogo size={22} />
@@ -218,10 +302,10 @@ export function NavigationShell({
               <button
                 type="button"
                 onClick={onToggleLanguage}
-                className="min-h-[44px] px-3 rounded-xl text-[13px] font-medium text-[#C6D1E6] hover:bg-[#111A30] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA]"
+                className="min-h-[44px] px-3 rounded-xl text-[13px] font-medium text-[var(--orbit-text-secondary)] hover:bg-[var(--orbit-hover)] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer orbit-focus-ring"
                 aria-label={t.nav.language}
               >
-                <Globe className="w-4 h-4 text-[#60A5FA] shrink-0" />
+                <Globe className="w-4 h-4 text-[var(--orbit-accent-soft)] shrink-0" />
                 <span>{t.nav.toggleLangLabel}</span>
               </button>
             </div>
@@ -232,7 +316,7 @@ export function NavigationShell({
         <main
           id="main-content"
           tabIndex={-1}
-          className="flex-1 w-full pb-[calc(62px+max(0.5rem,env(safe-area-inset-bottom,0px)))] lg:pb-0 focus:outline-none"
+          className="flex-1 w-full pb-[calc(64px+max(0.5rem,env(safe-area-inset-bottom,0px)))] lg:pb-0 focus:outline-none"
         >
           {children}
         </main>
@@ -240,7 +324,7 @@ export function NavigationShell({
         {/* Mobile Bottom Tab Bar (Thumb-Zone Ergonomics) */}
         <nav
           aria-label="Mobile Navigation"
-          className="lg:hidden fixed bottom-0 start-0 end-0 z-40 orbit-glass border-t border-[#94A3B8]/14 pb-safe"
+          className="lg:hidden fixed bottom-0 start-0 end-0 z-40 orbit-glass border-t border-[var(--orbit-border)] pb-safe"
         >
           <div className="grid grid-cols-5 h-[62px]">
             {mobileTabItems.map((item) => {
@@ -252,14 +336,22 @@ export function NavigationShell({
                   type="button"
                   onClick={() => onNavigate(item.id)}
                   aria-current={active ? 'page' : undefined}
-                  className={`relative min-h-[48px] flex flex-col items-center justify-center gap-1 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#60A5FA] ${
-                    active ? 'text-[#A78BFA]' : 'text-[#8696B4] hover:text-[#CBD5E1]'
+                  className={`relative min-h-[48px] flex flex-col items-center justify-center gap-1 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--orbit-accent-ring)] ${
+                    active
+                      ? 'text-[var(--orbit-accent-soft)]'
+                      : 'text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)]'
                   }`}
                 >
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-0 w-8 h-[2px] rounded-full bg-[var(--orbit-accent)]"
+                    />
+                  )}
                   <span className="relative">
                     <Icon className="w-[20px] h-[20px]" />
                     {item.count !== undefined && (
-                      <span className="absolute -top-1.5 -end-2.5 text-[10px] font-mono tabular-nums font-medium text-[#93C5FD]">
+                      <span className="absolute -top-1.5 -end-2.5 text-[10px] font-mono tabular-nums font-medium text-[var(--orbit-accent-soft)]">
                         {item.count}
                       </span>
                     )}

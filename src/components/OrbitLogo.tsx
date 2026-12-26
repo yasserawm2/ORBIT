@@ -1,3 +1,5 @@
+import { useId } from 'react';
+
 interface OrbitLogoProps {
   size?: number;
   showWordmark?: boolean;
@@ -5,6 +7,9 @@ interface OrbitLogoProps {
 }
 
 export function OrbitLogo({ size = 24, showWordmark = true, className = '' }: OrbitLogoProps) {
+  const uid = useId();
+  const gradId = `orbit-mark-${uid.replace(/[^a-zA-Z0-9]/g, '')}`;
+
   return (
     <span className={`inline-flex items-center gap-2.5 select-none ${className}`}>
       <svg
@@ -17,27 +22,25 @@ export function OrbitLogo({ size = 24, showWordmark = true, className = '' }: Or
         className="shrink-0"
       >
         <defs>
-          <linearGradient id="orbit-ring-grad" x1="4" y1="6" x2="28" y2="26" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#60A5FA" />
-            <stop offset="55%" stopColor="#6366F1" />
-            <stop offset="100%" stopColor="#A78BFA" />
+          <linearGradient id={gradId} x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="var(--orbit-accent-soft)" />
+            <stop offset="100%" stopColor="var(--orbit-accent)" />
           </linearGradient>
         </defs>
-        <circle cx="16" cy="16" r="10.5" stroke="url(#orbit-ring-grad)" strokeWidth="1.9" opacity="0.92" />
-        <ellipse
-          cx="16"
-          cy="16"
-          rx="14"
-          ry="5.2"
-          transform="rotate(-24 16 16)"
-          stroke="url(#orbit-ring-grad)"
-          strokeWidth="1.4"
-          opacity="0.72"
+        <rect
+          x="3"
+          y="3"
+          width="26"
+          height="26"
+          rx="8"
+          stroke={`url(#${gradId})`}
+          strokeWidth="2"
         />
-        <circle cx="16" cy="16" r="3" fill="#F4F7FC" />
+        <circle cx="16" cy="16" r="6" stroke={`url(#${gradId})`} strokeWidth="2" />
+        <circle cx="16" cy="16" r="2.2" fill="var(--orbit-text)" />
       </svg>
       {showWordmark && (
-        <span className="font-display text-[17px] font-semibold tracking-[0.06em] text-[#F4F7FC] whitespace-nowrap shrink-0">
+        <span className="font-display text-[17px] font-semibold tracking-[0.06em] text-[var(--orbit-text)] whitespace-nowrap shrink-0">
           ORBIT
         </span>
       )}

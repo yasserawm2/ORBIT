@@ -1,0 +1,594 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile, synced workspace preferences, and Option B irreversible deletion lock tombstone state. No File Analysis fields exist.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified account email address; omitted when retained as a zero-PII deleted tombstone.",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Optional display name; omitted when deleted.",
+          "maxLength": 100
+        },
+        "language": {
+          "type": "string",
+          "enum": ["en", "ar"]
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["ocean-blue", "midnight-black", "burgundy", "emerald", "violet", "silver"]
+        },
+        "appearance": {
+          "type": "string",
+          "enum": ["dark", "light"]
+        },
+        "onboardingDismissed": {
+          "type": "boolean"
+        },
+        "deletionState": {
+          "type": "string",
+          "enum": ["active", "deleting", "deleted"],
+          "description": "One-way lock state: active -> deleting -> deleted (zero-PII tombstone preventing stale-device recreation)."
+        },
+        "deletionStartedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "enum": [1]
+        },
+        "lastMigrationAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "deletionState", "schemaVersion", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Chat thread metadata stored separately from message subcollection.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "messageCount": {
+          "type": "integer"
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "lastMessageRole": {
+          "type": "string",
+          "enum": ["user", "assistant", "none"]
+        },
+        "originLocalId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "migrationKey": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "clientUpdatedAt": {
+          "type": "integer"
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "pinned", "messageCount", "lastMessagePreview", "lastMessageRole", "createdAt", "updatedAt", "clientUpdatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Append-only finalized chat message inside a conversation subcollection.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "threadId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"]
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["general", "research", "analyze", "plan"]
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 64000
+        },
+        "attachedFileName": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "suggestions": {
+          "type": "array"
+        },
+        "savedToNotes": {
+          "type": "boolean"
+        },
+        "isError": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["gemini", "demo"]
+        },
+        "fallbackNotice": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "orderIndex": {
+          "type": "integer"
+        },
+        "originLocalId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "migrationKey": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "clientUpdatedAt": {
+          "type": "integer"
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "threadId", "role", "mode", "content", "orderIndex", "createdAt", "updatedAt", "clientUpdatedAt"]
+    },
+    "ResearchBrief": {
+      "title": "ResearchBrief",
+      "description": "Deep or brief research report with bounded inline sources and overflow flag.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["all", "market", "technical", "academic", "strategy"]
+        },
+        "depth": {
+          "type": "string",
+          "enum": ["brief", "deep"]
+        },
+        "language": {
+          "type": "string",
+          "enum": ["en", "ar"]
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 6000
+        },
+        "findings": {
+          "type": "array"
+        },
+        "analysis": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "comparison": {
+          "type": "array"
+        },
+        "followUps": {
+          "type": "array"
+        },
+        "sources": {
+          "type": "array"
+        },
+        "sourcesOverflow": {
+          "type": "boolean"
+        },
+        "dateRangeLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "insufficientSourcesNotice": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "sourceDiagnostics": {
+          "type": "object"
+        },
+        "saved": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["gemini", "demo"]
+        },
+        "originLocalId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "migrationKey": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "clientUpdatedAt": {
+          "type": "integer"
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "query", "scope", "depth", "language", "summary", "findings", "comparison", "followUps", "sources", "sourcesOverflow", "saved", "createdAt", "updatedAt", "clientUpdatedAt"]
+    },
+    "ResearchSource": {
+      "title": "ResearchSource",
+      "description": "Overflow verified source document stored in a subcollection when a research brief exceeds size budgets.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "briefId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sourceIndex": {
+          "type": "integer"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "publisher": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "year": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "relevance": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "originalUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "doiUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "doi": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "authors": {
+          "type": "array"
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["peer_reviewed", "institution", "preprint", "encyclopedia", "web"]
+        },
+        "evidenceTier": {
+          "type": "string",
+          "enum": ["direct", "supporting", "contextual", "excluded"]
+        },
+        "doiVerification": {
+          "type": "string",
+          "enum": ["verified_match", "metadata_mismatch", "not_found", "unavailable"]
+        },
+        "originLocalId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "migrationKey": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "clientUpdatedAt": {
+          "type": "integer"
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "briefId", "sourceIndex", "title", "publisher", "year", "relevance", "createdAt", "updatedAt", "clientUpdatedAt"]
+    },
+    "SmartTask": {
+      "title": "SmartTask",
+      "description": "User-owned Smart Task item.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "category": {
+          "type": "string",
+          "enum": ["focus", "research", "files", "followup"]
+        },
+        "dueDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "originLocalId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "migrationKey": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "clientUpdatedAt": {
+          "type": "integer"
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "priority", "category", "dueDate", "completed", "createdAt", "updatedAt", "clientUpdatedAt"]
+    },
+    "WorkspaceNote": {
+      "title": "WorkspaceNote",
+      "description": "User-owned Workspace Note.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 32000
+        },
+        "category": {
+          "type": "string",
+          "enum": ["general", "research", "meeting", "idea"]
+        },
+        "originLocalId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "migrationKey": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "clientUpdatedAt": {
+          "type": "integer"
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "title", "content", "category", "createdAt", "updatedAt", "clientUpdatedAt"]
+    },
+    "MigrationReceipt": {
+      "title": "MigrationReceipt",
+      "description": "Client-verified idempotent migration receipt covering all 6 synced collections including nested researchSources.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionMode": {
+          "type": "string",
+          "enum": ["legacy", "isolated"]
+        },
+        "deviceSessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["in_progress", "completed_client_verified", "failed", "rolled_back"]
+        },
+        "expectedCounts": {
+          "type": "object"
+        },
+        "verifiedCounts": {
+          "type": "object"
+        },
+        "collectionChecksums": {
+          "type": "object"
+        },
+        "manifestChecksum": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "enum": [1]
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "verifiedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "errorCode": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["ownerId", "sessionMode", "deviceSessionId", "status", "expectedCounts", "collectionChecksums", "manifestChecksum", "schemaVersion", "startedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile, synced preferences, and Option B zero-PII deletion lock tombstone."
+    },
+    "/users/{userId}/conversations/{threadId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "User-owned conversation thread metadata."
+    },
+    "/users/{userId}/conversations/{threadId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Append-only finalized messages inside a conversation."
+    },
+    "/users/{userId}/researchBriefs/{briefId}": {
+      "schema": { "$ref": "#/entities/ResearchBrief" },
+      "description": "User-owned research briefs with bounded inline sources."
+    },
+    "/users/{userId}/researchBriefs/{briefId}/sources/{sourceId}": {
+      "schema": { "$ref": "#/entities/ResearchSource" },
+      "description": "Overflow verified source records for large research briefs."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/SmartTask" },
+      "description": "User-owned Smart Tasks."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/WorkspaceNote" },
+      "description": "User-owned Workspace Notes."
+    },
+    "/users/{userId}/migrations/{migrationKey}": {
+      "schema": { "$ref": "#/entities/MigrationReceipt" },
+      "description": "Idempotent 6-collection migration receipts."
+    }
+  }
+}

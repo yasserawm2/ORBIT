@@ -1,10 +1,42 @@
 import { randomUUID } from 'crypto';
 import { GoogleGenAI } from '@google/genai';
-import dotenv from 'dotenv';
 import express from 'express';
-import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { SERVER_CONFIG } from './server/config.ts';
+import { runtimeState } from './server/runtimeState.ts';
+import {
+  createRateLimiter,
+  createSecurityHeadersMiddleware,
+  scrubSecret,
+} from './server/security.ts';
+import {
+  apiErrorHandler,
+  jsonParseErrorHandler,
+} from './server/middleware.ts';
+import {
+  validateChatRequest,
+  validateFocusPlanRequest,
+  validateResearchRequest,
+} from './server/validation.ts';
+import {
+  crossrefCache,
+  crossrefVerifyDedup,
+  doiRecoveryCache,
+  doiRecoveryDedup,
+  sourceRetrievalCache,
+  sourceRetrievalDedup,
+  type CrossrefCacheRecord,
+} from './server/providers/crossrefCache.ts';
+import { registerHealthRoute } from './server/routes/health.ts';
+import { registerRuntimeConfigRoute } from './server/routes/runtimeConfig.ts';
+import { mountFrontendMiddleware } from './server/static.ts';
+import type {
+  AssistantMode,
+  AttachedFileContext,
+  Language,
+  OpenTaskInput,
+} from './server/types.ts';
 import {
   buildDoiUrl,
   deduplicateAndReconcileSources,
@@ -63,23 +95,14 @@ import {
   type StreamEventLike,
 } from './server/geminiExecution.ts';
 
-dotenv.config();
-
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
-const MODEL_ID = process.env.GEMINI_MODEL?.trim() || 'gemini-helium';
-const FALLBACK_MODEL_ID =
-  process.env.GEMINI_FALLBACK_MODEL?.trim() || 'gemini-3.5-flash-lite';
-const MAX_HISTORY_MESSAGES = 24;
-const MAX_FILE_CONTEXT_CHARS = 16000;
-const MAX_WORKSPACE_FILES = 6;
-const MAX_TOTAL_WORKSPACE_FILE_CHARS = 24000;
-const MAX_MESSAGE_CHARS = 8000;
-const RATE_LIMIT_COOLDOWN_MS = 15000;
-const PRIMARY_MODEL_COOLDOWN_MS = 60000;
-const TIMEOUT_CONFIG = resolveTimeoutConfig(process.env);
+const PORT = SERVER_CONFIG.port;
+const MODEL_ID = SERVER_CONFIG.modelId;
+const FALLBACK_MODEL_ID = SERVER_CONFIG.fallbackModelId;
+const MAX_FILE_CONTEXT_CHARS = SERVER_CONFIG.maxFileContextChars;
+const TIMEOUT_CONFIG = SERVER_CONFIG.timeouts;
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -99,56 +122,17 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-type Language = 'en' | 'ar';
-type AssistantMode = 'general' | 'research' | 'analyze' | 'plan';
-
-interface IncomingMessage {
-  role: 'user' | 'assistant';
-  content: string;
-}
-
-interface AttachedFileContext {
-  name: string;
-  extension?: string;
-  content: string;
-  wordCount?: number;
-}
-
-interface OpenTaskInput {
-  title: string;
-  priority: string;
-  dueDate: string;
-}
-
-// Short cooldown strictly on 429 so rapid clicks don't spam the API;
-// automatically attempts real Gemini again once cooldown elapses.
-let rateLimitCooldownUntil = 0;
-let primaryModelCooldownUntil = 0;
-let lastFallbackCode: string | null = null;
-let lastErrorStatus: number | null = null;
-let lastModelUsed: string | null = null;
-
+// Thin delegates over shared runtimeState (tracks transient 429/primary cooldowns)
 function isCooldownActive(): boolean {
-  return Date.now() < rateLimitCooldownUntil;
+  return runtimeState.isCooldownActive();
 }
 
 function isPrimaryCooldownActive(): boolean {
-  return Date.now() < primaryModelCooldownUntil;
+  return runtimeState.isPrimaryCooldownActive();
 }
 
 function getCandidateModels(): string[] {
-  return isPrimaryCooldownActive() ? [FALLBACK_MODEL_ID] : [MODEL_ID, FALLBACK_MODEL_ID];
-}
-
-function scrubSecret(input: unknown): string {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  let text = String(input ?? '');
-  if (apiKey.length >= 6) {
-    text = text.split(apiKey).join('[REDACTED]');
-  }
-  return text
-    .replace(/AIza[0-9A-Za-z\-_]{15,}/g, '[REDACTED]')
-    .replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]');
+  return runtimeState.getCandidateModels();
 }
 
 function extractErrorStatus(err: unknown): number | null {
@@ -2009,7 +1993,7 @@ async function fetchWikipediaProvider(query: string, useArabic: boolean, limit: 
   };
 }
 
-const crossrefCache = new Map<string, { status: DoiVerificationStatus; meta?: CrossrefWorkMetadata; expiresAt: number }>();
+
 
 function parseCrossrefMessage(msg: {
   DOI?: string;
@@ -2068,7 +2052,7 @@ function applyCrossrefEnrichment(src: VerifiedSource, meta: CrossrefWorkMetadata
   }
 }
 
-const CROSSREF_TOTAL_BUDGET_MS = 12_000;
+const CROSSREF_TOTAL_BUDGET_MS = SERVER_CONFIG.crossrefTotalBudgetMs;
 
 async function fetchCrossrefWithRetry(
   url: string,
@@ -2105,7 +2089,7 @@ async function verifySingleDoiWithCrossref(
   let status: DoiVerificationStatus;
   let meta: CrossrefWorkMetadata | undefined;
 
-  if (cached && cached.expiresAt > Date.now()) {
+  if (cached) {
     status = cached.status;
     meta = cached.meta;
   } else {
@@ -2113,30 +2097,35 @@ async function verifySingleDoiWithCrossref(
       src.doiVerification = 'unavailable';
       return;
     }
-    const resp = await fetchCrossrefWithRetry(
-      `https://api.crossref.org/works/${encodeURIComponent(src.doi)}`,
-      5500,
-      deadlineAt
-    );
-    if (resp.status === 404) {
-      status = 'not_found';
-      crossrefCache.set(key, { status, expiresAt: Date.now() + 10 * 60_000 });
-    } else if (!resp.text) {
-      status = 'unavailable';
-    } else {
+    const fetched = await crossrefVerifyDedup.run(key, async (): Promise<CrossrefCacheRecord> => {
+      const resp = await fetchCrossrefWithRetry(
+        `https://api.crossref.org/works/${encodeURIComponent(src.doi!)}`,
+        5500,
+        deadlineAt
+      );
+      if (resp.status === 404) {
+        const record: CrossrefCacheRecord = { status: 'not_found' };
+        crossrefCache.set(key, record, SERVER_CONFIG.caches.crossrefNotFoundTtlMs);
+        return record;
+      }
+      if (!resp.text) {
+        return { status: 'unavailable' };
+      }
       try {
         const parsed = JSON.parse(resp.text) as { message?: Parameters<typeof parseCrossrefMessage>[0] };
         if (!parsed?.message) {
-          status = 'unavailable';
-        } else {
-          meta = parseCrossrefMessage(parsed.message);
-          status = 'verified_match';
-          crossrefCache.set(key, { status, meta, expiresAt: Date.now() + 30 * 60_000 });
+          return { status: 'unavailable' };
         }
+        const parsedMeta = parseCrossrefMessage(parsed.message);
+        const record: CrossrefCacheRecord = { status: 'verified_match', meta: parsedMeta };
+        crossrefCache.set(key, record, SERVER_CONFIG.caches.crossrefHitTtlMs);
+        return record;
       } catch {
-        status = 'unavailable';
+        return { status: 'unavailable' };
       }
-    }
+    });
+    status = fetched.status;
+    meta = fetched.meta;
   }
 
   if (status === 'not_found') {
@@ -2160,8 +2149,6 @@ async function verifySingleDoiWithCrossref(
   }
 }
 
-const doiRecoveryCache = new Map<string, { meta?: CrossrefWorkMetadata; expiresAt: number }>();
-
 /**
  * Attempts to recover a missing DOI (e.g. from ERIC records that omit the DOI field)
  * via Crossref bibliographic title search. Attaches a DOI ONLY when the candidate passes
@@ -2178,35 +2165,41 @@ async function recoverMissingDoiWithCrossref(
   let matchedMeta: CrossrefWorkMetadata | undefined;
   const cached = doiRecoveryCache.get(cacheKey);
 
-  if (cached && cached.expiresAt > Date.now()) {
+  if (cached) {
     matchedMeta = cached.meta;
   } else {
     if (deadlineAt && deadlineAt - Date.now() < 1500) {
       return;
     }
-    const queryStr = [src.title, src.authors?.[0] || ''].filter(Boolean).join(' ').slice(0, 220);
-    const resp = await fetchCrossrefWithRetry(
-      `https://api.crossref.org/works?query.bibliographic=${encodeURIComponent(queryStr)}&rows=3&select=DOI,title,author,published,published-print,published-online,issued,container-title,type,URL,abstract`,
-      9000,
-      deadlineAt
-    );
-    if (!resp.text) return;
-    try {
-      const parsed = JSON.parse(resp.text) as {
-        message?: { items?: Array<Parameters<typeof parseCrossrefMessage>[0]> };
-      };
-      const items = Array.isArray(parsed?.message?.items) ? parsed.message.items : [];
-      for (const item of items) {
-        const meta = parseCrossrefMessage(item);
-        if (isStrictDoiRecoveryMatch(src, meta)) {
-          matchedMeta = meta;
-          break;
+    const recovered = await doiRecoveryDedup.run(cacheKey, async () => {
+      const queryStr = [src.title, src.authors?.[0] || ''].filter(Boolean).join(' ').slice(0, 220);
+      const resp = await fetchCrossrefWithRetry(
+        `https://api.crossref.org/works?query.bibliographic=${encodeURIComponent(queryStr)}&rows=3&select=DOI,title,author,published,published-print,published-online,issued,container-title,type,URL,abstract`,
+        9000,
+        deadlineAt
+      );
+      if (!resp.text) return null;
+      try {
+        const parsed = JSON.parse(resp.text) as {
+          message?: { items?: Array<Parameters<typeof parseCrossrefMessage>[0]> };
+        };
+        const items = Array.isArray(parsed?.message?.items) ? parsed.message.items : [];
+        let found: CrossrefWorkMetadata | undefined;
+        for (const item of items) {
+          const meta = parseCrossrefMessage(item);
+          if (isStrictDoiRecoveryMatch(src, meta)) {
+            found = meta;
+            break;
+          }
         }
+        doiRecoveryCache.set(cacheKey, { meta: found }, SERVER_CONFIG.caches.doiRecoveryTtlMs);
+        return { meta: found };
+      } catch {
+        return null;
       }
-      doiRecoveryCache.set(cacheKey, { meta: matchedMeta, expiresAt: Date.now() + 30 * 60_000 });
-    } catch {
-      return;
-    }
+    });
+    if (!recovered) return;
+    matchedMeta = recovered.meta;
   }
 
   if (matchedMeta?.doi) {
@@ -2635,6 +2628,31 @@ async function retrieveVerifiedSources(
   };
 }
 
+type VerifiedSourceBundle = Awaited<ReturnType<typeof retrieveVerifiedSources>>;
+
+async function retrieveVerifiedSourcesCached(
+  rawQuery: string,
+  scope: string,
+  depth: 'brief' | 'deep',
+  replyInArabic: boolean
+): Promise<VerifiedSourceBundle> {
+  const key = `${rawQuery.trim().toLowerCase()}|${scope}|${depth}|${replyInArabic ? 'ar' : 'en'}`;
+  const cached = sourceRetrievalCache.get(key) as VerifiedSourceBundle | undefined;
+  if (cached) {
+    return structuredClone(cached);
+  }
+  const result = (await sourceRetrievalDedup.run(key, async () => {
+    const fresh = await retrieveVerifiedSources(rawQuery, scope, depth, replyInArabic);
+    // Only cache retrievals that succeeded without provider rate-limit degradation
+    const hadRateLimit = fresh.diagnostics.providers.some((p) => p.status === 'rate_limited');
+    if (!hadRateLimit) {
+      sourceRetrievalCache.set(key, structuredClone(fresh), SERVER_CONFIG.caches.sourceRetrievalTtlMs);
+    }
+    return fresh;
+  })) as VerifiedSourceBundle;
+  return structuredClone(result);
+}
+
 function isEchoedOrWeakSummary(summary: string, query: string): boolean {
   const cleanSummary = summary.trim().toLowerCase().replace(/[.?!؟"'«»\s]+/g, ' ').trim();
   const cleanQuery = query.trim().toLowerCase().replace(/[.?!؟"'«»\s]+/g, ' ').trim();
@@ -2728,41 +2746,7 @@ async function streamFallbackText(
   }
 }
 
-function sanitizeWorkspaceFiles(
-  raw: unknown,
-  attachedFile: AttachedFileContext | null
-): AttachedFileContext[] {
-  if (!Array.isArray(raw)) return [];
-  const attachedName = attachedFile?.name?.toLowerCase();
-  const seen = new Set<string>();
-  if (attachedName) seen.add(attachedName);
 
-  const result: AttachedFileContext[] = [];
-  let usedChars = 0;
-  for (const item of raw) {
-    if (result.length >= MAX_WORKSPACE_FILES) break;
-    if (!item || typeof item !== 'object') continue;
-    const obj = item as Record<string, unknown>;
-    if (typeof obj.name !== 'string' || typeof obj.content !== 'string') continue;
-    const name = obj.name.trim().slice(0, 180);
-    if (!name) continue;
-    const key = name.toLowerCase();
-    if (seen.has(key)) continue;
-    const budget = MAX_TOTAL_WORKSPACE_FILE_CHARS - usedChars;
-    if (budget <= 0) break;
-    const content = obj.content.slice(0, Math.min(MAX_FILE_CONTEXT_CHARS, budget));
-    if (!content.trim()) continue;
-    seen.add(key);
-    usedChars += content.length;
-    result.push({
-      name,
-      extension: typeof obj.extension === 'string' ? obj.extension.slice(0, 16) : undefined,
-      content,
-      wordCount: typeof obj.wordCount === 'number' ? obj.wordCount : undefined,
-    });
-  }
-  return result;
-}
 
 function buildSystemInstruction(
   mode: AssistantMode,
@@ -2809,97 +2793,54 @@ function buildSystemInstruction(
   return parts.join('\n\n');
 }
 
-function sanitizeMessages(raw: unknown): IncomingMessage[] {
-  if (!Array.isArray(raw)) return [];
-  const valid: IncomingMessage[] = [];
-  for (const item of raw) {
-    if (
-      typeof item === 'object' &&
-      item !== null &&
-      ((item as { role?: unknown }).role === 'user' || (item as { role?: unknown }).role === 'assistant') &&
-      typeof (item as { content?: unknown }).content === 'string'
-    ) {
-      const content = (item as { content: string }).content.trim();
-      if (content.length > 0) {
-        valid.push({
-          role: (item as { role: 'user' | 'assistant' }).role,
-          content: content.slice(0, MAX_MESSAGE_CHARS),
-        });
-      }
-    }
-  }
-  return valid.slice(-MAX_HISTORY_MESSAGES);
-}
-
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
-  app.use((req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    if (req.path.startsWith('/api/')) {
-      res.setHeader('Cache-Control', 'no-store, private');
-      res.setHeader('Pragma', 'no-cache');
-    }
-    next();
-  });
-  app.use(express.json({ limit: '1mb' }));
+  app.use(createSecurityHeadersMiddleware({ isProd: SERVER_CONFIG.isProd }));
+  app.use(express.json({ limit: SERVER_CONFIG.jsonBodyLimit }));
+  app.use(jsonParseErrorHandler);
 
-  app.get('/api/health', (_req, res) => {
-    res.json({
-      status: 'ok',
-      model: MODEL_ID,
-      fallbackModel: FALLBACK_MODEL_ID,
-      configured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
-      fallbackAvailable: true,
-      cooldownActive: isCooldownActive(),
-      primaryCooldownActive: isPrimaryCooldownActive(),
-      lastFallbackCode,
-      lastErrorStatus,
-      lastModelUsed,
-      timeouts: {
-        chatMs: TIMEOUT_CONFIG.chatTimeoutMs,
-        chatDeepMs: TIMEOUT_CONFIG.chatDeepTimeoutMs,
-        researchMs: TIMEOUT_CONFIG.researchTimeoutMs,
-        deepResearchMs: TIMEOUT_CONFIG.deepResearchTimeoutMs,
-        jsonMs: TIMEOUT_CONFIG.jsonTimeoutMs,
-        maxContinuationHops: TIMEOUT_CONFIG.maxContinuationHops,
-        chatMaxRetries: TIMEOUT_CONFIG.chatMaxRetries,
-      },
-    });
+  const globalApiLimiter = createRateLimiter({
+    windowMs: SERVER_CONFIG.rateLimits.windowMs,
+    maxRequests: SERVER_CONFIG.rateLimits.globalApiMax,
+    maxTrackedClients: SERVER_CONFIG.rateLimits.maxTrackedClients,
+    keyPrefix: 'api',
+    skip: (req) => req.path === '/health',
+  });
+  const chatLimiter = createRateLimiter({
+    windowMs: SERVER_CONFIG.rateLimits.windowMs,
+    maxRequests: SERVER_CONFIG.rateLimits.chatMax,
+    maxTrackedClients: SERVER_CONFIG.rateLimits.maxTrackedClients,
+    keyPrefix: 'chat',
+  });
+  const researchLimiter = createRateLimiter({
+    windowMs: SERVER_CONFIG.rateLimits.windowMs,
+    maxRequests: SERVER_CONFIG.rateLimits.researchMax,
+    maxTrackedClients: SERVER_CONFIG.rateLimits.maxTrackedClients,
+    keyPrefix: 'research',
+  });
+  const focusPlanLimiter = createRateLimiter({
+    windowMs: SERVER_CONFIG.rateLimits.windowMs,
+    maxRequests: SERVER_CONFIG.rateLimits.focusPlanMax,
+    maxTrackedClients: SERVER_CONFIG.rateLimits.maxTrackedClients,
+    keyPrefix: 'focus',
   });
 
-  app.post('/api/ai/chat', async (req, res) => {
-    const body = req.body ?? {};
-    const language: Language = body.language === 'ar' ? 'ar' : 'en';
-    const mode: AssistantMode = ['general', 'research', 'analyze', 'plan'].includes(body.mode)
-      ? body.mode
-      : 'general';
-    const messages = sanitizeMessages(body.messages);
+  app.use('/api', globalApiLimiter);
+  registerHealthRoute(app);
+  registerRuntimeConfigRoute(app);
 
-    if (messages.length === 0) {
-      res.status(400).json({
-        code: 'INVALID_INPUT',
-        message: language === 'ar' ? 'الرسالة مطلوبة.' : 'At least one message is required.',
+  app.post('/api/ai/chat', chatLimiter, async (req, res) => {
+    const validated = validateChatRequest(req.body, SERVER_CONFIG);
+    if (!validated.ok) {
+      res.status(validated.status).json({
+        code: validated.code,
+        message: validated.message,
       });
       return;
     }
-
-    const lastUserPrompt = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
-    const attachedFile: AttachedFileContext | null =
-      body.attachedFile &&
-      typeof body.attachedFile === 'object' &&
-      typeof body.attachedFile.name === 'string' &&
-      typeof body.attachedFile.content === 'string'
-        ? {
-            name: body.attachedFile.name.slice(0, 180),
-            extension: typeof body.attachedFile.extension === 'string' ? body.attachedFile.extension.slice(0, 16) : undefined,
-            content: body.attachedFile.content.slice(0, MAX_FILE_CONTEXT_CHARS),
-            wordCount: typeof body.attachedFile.wordCount === 'number' ? body.attachedFile.wordCount : undefined,
-          }
-        : null;
-    const workspaceFiles = sanitizeWorkspaceFiles(body.workspaceFiles, attachedFile);
+    const { language, mode, messages, attachedFile, workspaceFiles, lastUserPrompt } = validated.data;
 
     let aborted = false;
     const clientAbortController = new AbortController();
@@ -2970,13 +2911,7 @@ async function startServer() {
         classifyErrorCode: (err) => formatError(err, language).code,
         onTextDelta: (text, model, isFirst) => {
           if (isFirst) {
-            rateLimitCooldownUntil = 0;
-            if (model === MODEL_ID) {
-              primaryModelCooldownUntil = 0;
-            }
-            lastFallbackCode = null;
-            lastErrorStatus = null;
-            lastModelUsed = model;
+            runtimeState.recordSuccess(model);
             res.write(`data: ${JSON.stringify({ type: 'meta', source: 'gemini', model })}\n\n`);
           }
           emittedText = true;
@@ -2990,7 +2925,7 @@ async function startServer() {
           });
         },
         onPrimaryCooldown: () => {
-          primaryModelCooldownUntil = Date.now() + PRIMARY_MODEL_COOLDOWN_MS;
+          runtimeState.triggerPrimaryCooldown();
         },
       });
 
@@ -3002,8 +2937,8 @@ async function startServer() {
 
       if (!emittedText) {
         const fallbackText = buildFallbackChatReply(lastUserPrompt, mode, language, attachedFile, workspaceFiles);
-        lastFallbackCode = 'EMPTY_RESPONSE';
-        lastErrorStatus = extractErrorStatus(lastErr);
+        runtimeState.lastFallbackCode = 'EMPTY_RESPONSE';
+        runtimeState.lastErrorStatus = extractErrorStatus(lastErr);
         await streamFallbackText(
           res,
           fallbackText,
@@ -3019,16 +2954,16 @@ async function startServer() {
         return;
       }
 
-      res.write(`data: ${JSON.stringify({ type: 'done', source: 'gemini', model: lastModelUsed })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: 'done', source: 'gemini', model: runtimeState.lastModelUsed })}\n\n`);
       res.end();
     } catch (err) {
       if (aborted) return;
       const formatted = formatError(err, language);
       if (formatted.code === 'CLIENT_ABORTED') return;
-      lastFallbackCode = formatted.code;
-      lastErrorStatus = extractErrorStatus(err) ?? formatted.status;
+      runtimeState.lastFallbackCode = formatted.code;
+      runtimeState.lastErrorStatus = extractErrorStatus(err) ?? formatted.status;
       if (formatted.code === 'RATE_LIMIT') {
-        rateLimitCooldownUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+        runtimeState.triggerRateLimitCooldown();
       }
 
       if (!emittedText && formatted.shouldFallback) {
@@ -3054,22 +2989,16 @@ async function startServer() {
     }
   });
 
-  app.post('/api/ai/research', async (req, res) => {
-    const body = req.body ?? {};
-    const language: Language = body.language === 'ar' ? 'ar' : 'en';
-    const query = typeof body.query === 'string' ? body.query.trim().slice(0, 500) : '';
-    const scope = ['all', 'market', 'technical', 'academic', 'strategy'].includes(body.scope)
-      ? String(body.scope)
-      : 'all';
-    const depth = body.depth === 'deep' ? 'deep' : 'brief';
-
-    if (!query) {
-      res.status(400).json({
-        code: 'INVALID_INPUT',
-        message: language === 'ar' ? 'يرجى إدخال موضوع البحث.' : 'A research topic is required.',
+  app.post('/api/ai/research', researchLimiter, async (req, res) => {
+    const validated = validateResearchRequest(req.body, SERVER_CONFIG);
+    if (!validated.ok) {
+      res.status(validated.status).json({
+        code: validated.code,
+        message: validated.message,
       });
       return;
     }
+    const { language, query, scope, depth } = validated.data;
 
     if (isCooldownActive()) {
       const waitMsg =
@@ -3095,7 +3024,7 @@ async function startServer() {
         diagnostics: retrievalDiagnostics,
         dateRange,
         queryProfile,
-      } = await retrieveVerifiedSources(query, scope, depth, replyInArabic);
+      } = await retrieveVerifiedSourcesCached(query, scope, depth, replyInArabic);
       const isHistoricalQuery = dateRange.isHistorical;
       const sourceContextBlock =
         verifiedSources.length > 0
@@ -3348,7 +3277,7 @@ ${sourceContextBlock}`;
               errFormatted.code === 'TIMEOUT' ||
               errFormatted.code === 'UPSTREAM_ERROR')
           ) {
-            primaryModelCooldownUntil = Date.now() + PRIMARY_MODEL_COOLDOWN_MS;
+            runtimeState.triggerPrimaryCooldown();
           }
           if (candidateModel === FALLBACK_MODEL_ID) {
             continue;
@@ -3646,13 +3575,7 @@ ${sourceContextBlock}`;
         );
       }
 
-      rateLimitCooldownUntil = 0;
-      if (usedModel === MODEL_ID) {
-        primaryModelCooldownUntil = 0;
-      }
-      lastFallbackCode = null;
-      lastErrorStatus = null;
-      lastModelUsed = usedModel;
+      runtimeState.recordSuccess(usedModel);
 
       res.json({
         source: 'gemini',
@@ -3681,10 +3604,10 @@ ${sourceContextBlock}`;
       });
     } catch (err) {
       const formatted = formatError(err, language);
-      lastFallbackCode = formatted.code;
-      lastErrorStatus = extractErrorStatus(err) ?? formatted.status;
+      runtimeState.lastFallbackCode = formatted.code;
+      runtimeState.lastErrorStatus = extractErrorStatus(err) ?? formatted.status;
       if (formatted.code === 'RATE_LIMIT') {
-        rateLimitCooldownUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+        runtimeState.triggerRateLimitCooldown();
       }
 
       const status = formatted.code === 'RATE_LIMIT' ? 429 : 503;
@@ -3709,19 +3632,16 @@ ${sourceContextBlock}`;
     }
   });
 
-  app.post('/api/ai/focus-plan', async (req, res) => {
-    const body = req.body ?? {};
-    const language: Language = body.language === 'ar' ? 'ar' : 'en';
-    const rawTasks = Array.isArray(body.tasks) ? body.tasks : [];
-    const openTasks: OpenTaskInput[] = rawTasks
-      .filter((item: unknown) => typeof item === 'object' && item !== null && !(item as { completed?: boolean }).completed)
-      .slice(0, 12)
-      .map((item: { title?: unknown; priority?: unknown; dueDate?: unknown }) => ({
-        title: String(item.title ?? '').slice(0, 140),
-        priority: String(item.priority ?? 'medium'),
-        dueDate: String(item.dueDate ?? ''),
-      }))
-      .filter((item: OpenTaskInput) => item.title.length > 0);
+  app.post('/api/ai/focus-plan', focusPlanLimiter, async (req, res) => {
+    const validated = validateFocusPlanRequest(req.body, SERVER_CONFIG);
+    if (!validated.ok) {
+      res.status(validated.status).json({
+        code: validated.code,
+        message: validated.message,
+      });
+      return;
+    }
+    const { language, openTasks } = validated.data;
 
     if (openTasks.length === 0) {
       res.json({
@@ -3789,7 +3709,7 @@ ${sourceContextBlock}`;
           logUpstreamError('/api/ai/focus-plan', candidateModel, modelErr);
           const errFormatted = formatError(modelErr, language);
           if (candidateModel === MODEL_ID && errFormatted.code === 'RATE_LIMIT') {
-            primaryModelCooldownUntil = Date.now() + PRIMARY_MODEL_COOLDOWN_MS;
+            runtimeState.triggerPrimaryCooldown();
             continue;
           }
           throw modelErr;
@@ -3797,13 +3717,7 @@ ${sourceContextBlock}`;
       }
 
       const parsed = JSON.parse(rawText || '{"slots":[]}') as { slots?: string[] };
-      rateLimitCooldownUntil = 0;
-      if (usedModel === MODEL_ID) {
-        primaryModelCooldownUntil = 0;
-      }
-      lastFallbackCode = null;
-      lastErrorStatus = null;
-      lastModelUsed = usedModel;
+      runtimeState.recordSuccess(usedModel);
 
       res.json({
         source: 'gemini',
@@ -3812,10 +3726,10 @@ ${sourceContextBlock}`;
       });
     } catch (err) {
       const formatted = formatError(err, language);
-      lastFallbackCode = formatted.code;
-      lastErrorStatus = extractErrorStatus(err) ?? formatted.status;
+      runtimeState.lastFallbackCode = formatted.code;
+      runtimeState.lastErrorStatus = extractErrorStatus(err) ?? formatted.status;
       if (formatted.code === 'RATE_LIMIT') {
-        rateLimitCooldownUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+        runtimeState.triggerRateLimitCooldown();
       }
       res.json({
         source: 'demo',
@@ -3832,43 +3746,9 @@ ${sourceContextBlock}`;
     });
   });
 
-  const isProd = process.env.NODE_ENV === 'production';
-  if (!isProd) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(__dirname, 'dist');
-    const distIndexPath = path.join(distPath, 'index.html');
-    if (fs.existsSync(distPath)) {
-      app.use(
-        express.static(distPath, {
-          index: false,
-          setHeaders: (res, filePath) => {
-            if (filePath.endsWith('.html')) {
-              res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-              res.setHeader('Pragma', 'no-cache');
-              res.setHeader('Expires', '0');
-            } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
-              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-            }
-          },
-        })
-      );
-      app.get('/assets/*', (_req, res) => {
-        res.status(404).type('text/plain').send('Asset not found');
-      });
-      app.get('*', (_req, res) => {
-        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-        res.setHeader('Pragma', 'no-cache');
-        res.setHeader('Expires', '0');
-        res.sendFile(distIndexPath);
-      });
-    }
-  }
+  app.use('/api', apiErrorHandler);
+  await mountFrontendMiddleware(app, { isProd: SERVER_CONFIG.isProd, rootDir: __dirname });
+  app.use(apiErrorHandler);
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`ORBIT server listening on http://localhost:${PORT} (model: ${MODEL_ID})`);

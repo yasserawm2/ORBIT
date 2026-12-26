@@ -9,9 +9,17 @@ import {
   SAMPLE_FILE_CONTENTS,
 } from '../data/seedData';
 import {
+  DEFAULT_ORBIT_APPEARANCE,
+  DEFAULT_ORBIT_THEME,
+  isValidOrbitAppearance,
+  isValidOrbitTheme,
+} from '../data/themes';
+import {
   AnalyzedFile,
   ChatThread,
   Language,
+  OrbitAppearance,
+  OrbitTheme,
   ResearchBrief,
   SmartTask,
   TaskCategory,
@@ -54,6 +62,24 @@ export function useOrbitStore() {
       return saved === 'ar' ? 'ar' : 'en';
     } catch {
       return 'en';
+    }
+  });
+
+  const [theme, setThemeState] = useState<OrbitTheme>(() => {
+    try {
+      const saved = localStorage.getItem(storageKeys.theme);
+      return isValidOrbitTheme(saved) ? saved : DEFAULT_ORBIT_THEME;
+    } catch {
+      return DEFAULT_ORBIT_THEME;
+    }
+  });
+
+  const [appearance, setAppearanceState] = useState<OrbitAppearance>(() => {
+    try {
+      const saved = localStorage.getItem(storageKeys.appearance);
+      return isValidOrbitAppearance(saved) ? saved : DEFAULT_ORBIT_APPEARANCE;
+    } catch {
+      return DEFAULT_ORBIT_APPEARANCE;
     }
   });
 
@@ -168,6 +194,31 @@ export function useOrbitStore() {
     }
   }, [language, storageKeys.lang]);
 
+  // Sync active theme & appearance tokens live without reload
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.theme = theme;
+    root.dataset.appearance = appearance;
+    root.classList.toggle('dark', appearance === 'dark');
+    root.classList.toggle('light', appearance === 'light');
+
+    const metaThemeColor = document.querySelector('meta[name="theme-color"]');
+    if (metaThemeColor) {
+      const computedBg = getComputedStyle(root).getPropertyValue('--orbit-bg').trim();
+      metaThemeColor.setAttribute(
+        'content',
+        computedBg || (appearance === 'dark' ? '#090D16' : '#F6F8FC')
+      );
+    }
+
+    try {
+      localStorage.setItem(storageKeys.theme, theme);
+      localStorage.setItem(storageKeys.appearance, appearance);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [theme, appearance, storageKeys.theme, storageKeys.appearance]);
+
   useEffect(() => {
     try {
       localStorage.setItem(storageKeys.briefs, JSON.stringify(briefs));
@@ -224,6 +275,22 @@ export function useOrbitStore() {
 
   const toggleLanguage = useCallback(() => {
     setLanguage((prev) => (prev === 'en' ? 'ar' : 'en'));
+  }, []);
+
+  const setTheme = useCallback((nextTheme: OrbitTheme) => {
+    if (isValidOrbitTheme(nextTheme)) {
+      setThemeState(nextTheme);
+    }
+  }, []);
+
+  const setAppearance = useCallback((nextAppearance: OrbitAppearance) => {
+    if (isValidOrbitAppearance(nextAppearance)) {
+      setAppearanceState(nextAppearance);
+    }
+  }, []);
+
+  const toggleAppearance = useCallback(() => {
+    setAppearanceState((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
   const addTask = useCallback(
@@ -295,6 +362,8 @@ export function useOrbitStore() {
       app: 'ORBIT',
       exportedAt: new Date().toISOString(),
       language,
+      theme,
+      appearance,
       threads: threadsRef.current,
       briefs,
       files,
@@ -308,7 +377,7 @@ export function useOrbitStore() {
     a.download = `orbit-workspace-${new Date().toISOString().split('T')[0]}.json`;
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }, [language, briefs, files, tasks, notes]);
+  }, [language, theme, appearance, briefs, files, tasks, notes]);
 
   const resetDemoWorkspace = useCallback(() => {
     if (isIsolated) {
@@ -349,6 +418,11 @@ export function useOrbitStore() {
     language,
     setLanguage,
     toggleLanguage,
+    theme,
+    setTheme,
+    appearance,
+    setAppearance,
+    toggleAppearance,
     threads,
     threadsRef,
     setThreads,

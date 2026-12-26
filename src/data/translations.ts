@@ -2,6 +2,8 @@ import { Language } from '../types/orbit';
 
 export interface TranslationSchema {
   brand: string;
+  tagline: string;
+  founderCredit: string;
   nav: {
     home: string;
     assistant: string;
@@ -15,6 +17,8 @@ export interface TranslationSchema {
     toggleLangLabel: string;
     about: string;
     skipToContent: string;
+    collapseSidebar: string;
+    expandSidebar: string;
   };
   home: {
     heroTitle: string;
@@ -240,6 +244,7 @@ export interface TranslationSchema {
     uploadErrorSize: string;
     uploadErrorRead: string;
     keysLabel: string;
+    localOnlyNotice: string;
   };
   tasks: {
     title: string;
@@ -280,6 +285,9 @@ export interface TranslationSchema {
     emptyTitle: string;
     emptySub: string;
     clearCompleted: string;
+    deleteConfirmTitle: string;
+    deleteConfirmBody: string;
+    confirmDelete: string;
   };
   workspace: {
     title: string;
@@ -317,6 +325,23 @@ export interface TranslationSchema {
     autosaved: string;
     openAbout: string;
     backupNote: string;
+    appearanceHeading: string;
+    appearanceDesc: string;
+    modeLabel: string;
+    modeDark: string;
+    modeLight: string;
+    themeLabel: string;
+    livePreviewLabel: string;
+    livePreviewTitle: string;
+    livePreviewBody: string;
+    livePreviewAction: string;
+    appearanceSaved: string;
+    searchNotesPlaceholder: string;
+    noNotesMatch: string;
+    deleteNoteConfirmTitle: string;
+    deleteNoteConfirmBody: string;
+    settingsHeading: string;
+    privacyNote: string;
   };
   onboarding: {
     title: string;
@@ -366,6 +391,8 @@ export interface TranslationSchema {
 export const TRANSLATIONS: Record<Language, TranslationSchema> = {
   en: {
     brand: 'ORBIT',
+    tagline: 'Think Smarter. Work Beyond.',
+    founderCredit: 'Founded & Developed by Yasser Lotfi',
     nav: {
       home: 'Home',
       assistant: 'Assistant',
@@ -379,11 +406,13 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       toggleLangLabel: 'العربية',
       about: 'About ORBIT',
       skipToContent: 'Skip to main content',
+      collapseSidebar: 'Collapse sidebar',
+      expandSidebar: 'Expand sidebar',
     },
     home: {
-      heroTitle: 'Think deeper. Work in orbit.',
+      heroTitle: 'Calm intelligence for focused work.',
       heroSubtitle:
-        'A calm, mobile-first workspace uniting conversational intelligence, structured research, instant file analysis, and focused task execution.',
+        'A unified bilingual workspace bringing together conversational assistance, structured research, private local file analysis, and focused task execution.',
       promptPlaceholder: 'Ask anything, plan a sprint, or synthesize a topic...',
       sendPrompt: 'Launch Chat',
       exploreModules: 'Explore Modules',
@@ -625,6 +654,7 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       uploadErrorSize: 'File exceeds the 2 MB text analysis limit. Please upload a smaller file.',
       uploadErrorRead: 'Unable to read this file. Try a plain text, Markdown, CSV, or JSON document.',
       keysLabel: 'keys',
+      localOnlyNotice: '100% local processing. Uploaded files and summaries stay strictly on your device and are never sent to cloud sync or Firebase.',
     },
     tasks: {
       title: 'Smart Tasks',
@@ -665,6 +695,9 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       emptyTitle: 'Clear runway',
       emptySub: 'No tasks match your current filter. Add a task above or extract action items from a file.',
       clearCompleted: 'Clear completed',
+      deleteConfirmTitle: 'Delete this task?',
+      deleteConfirmBody: 'This task will be removed from your local workspace.',
+      confirmDelete: 'Delete',
     },
     workspace: {
       title: 'Workspace',
@@ -702,6 +735,23 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       autosaved: 'Saved locally',
       openAbout: 'About ORBIT',
       backupNote: 'All workspace data stays on your device. Export a JSON copy anytime for safe keeping.',
+      appearanceHeading: 'Appearance',
+      appearanceDesc: 'Choose a color theme and appearance mode. Changes apply instantly and save automatically.',
+      modeLabel: 'Appearance Mode',
+      modeDark: 'Dark',
+      modeLight: 'Light',
+      themeLabel: 'Color Theme',
+      livePreviewLabel: 'Live Preview',
+      livePreviewTitle: 'Think Smarter. Work Beyond.',
+      livePreviewBody: 'Preview how ORBIT surfaces, typography, and accent controls adapt to your selected theme.',
+      livePreviewAction: 'Primary Action',
+      appearanceSaved: 'Saved automatically',
+      searchNotesPlaceholder: 'Search notes...',
+      noNotesMatch: 'No notes match your search.',
+      deleteNoteConfirmTitle: 'Delete this note?',
+      deleteNoteConfirmBody: 'This note will be permanently removed from your local workspace.',
+      settingsHeading: 'Settings',
+      privacyNote: 'File Analysis stays 100% local on your device and is never uploaded to Firebase or cloud sync.',
     },
     onboarding: {
       title: 'Welcome to ORBIT',
@@ -766,6 +816,8 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
   },
   ar: {
     brand: 'ORBIT',
+    tagline: 'Think Smarter. Work Beyond.',
+    founderCredit: 'تأسيس وتطوير: ياسر لطفي',
     nav: {
       home: 'الرئيسية',
       assistant: 'المساعد',
@@ -779,11 +831,13 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       toggleLangLabel: 'English',
       about: 'عن ORBIT',
       skipToContent: 'الانتقال إلى المحتوى الرئيسي',
+      collapseSidebar: 'طيّ القائمة الجانبية',
+      expandSidebar: 'توسيع القائمة الجانبية',
     },
     home: {
-      heroTitle: 'فكّر بعمق. واعمل بتركيز.',
+      heroTitle: 'ذكاء هادئ لإنجاز أكثر تركيزاً.',
       heroSubtitle:
-        'مساحة عمل هادئة مصممة للهاتف أولاً تجمع بين المساعد الذكي، وأدوات البحث المنظم، وتحليل الملفات الفوري، وإدارة المهام الذكية.',
+        'مساحة عمل موحدة ثنائية اللغة تجمع بين المساعد الذكي، والبحث المنظم، وتحليل الملفات المحلي بخصوصية تامة، وإدارة المهام.',
       promptPlaceholder: 'اسأل أي سؤال، أو خطط لمشروعك، أو لخّص موضوعاً...',
       sendPrompt: 'ابدأ المحادثة',
       exploreModules: 'استكشف الأدوات',
@@ -1025,6 +1079,7 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       uploadErrorSize: 'يتجاوز الملف حد 2 ميجابايت للتحليل النصي. يرجى اختيار ملف أصغر.',
       uploadErrorRead: 'تعذّرت قراءة هذا الملف. جرّب ملفاً نصياً أو Markdown أو CSV أو JSON.',
       keysLabel: 'حقل',
+      localOnlyNotice: 'معالجة محلية 100%. تبقى جميع الملفات وملخصاتها على جهازك فقط ولا تُرفع إطلاقاً إلى السحابة أو Firebase.',
     },
     tasks: {
       title: 'المهام الذكية',
@@ -1065,6 +1120,9 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       emptyTitle: 'كل شيء منظم',
       emptySub: 'لا توجد مهام مطابقة للتصفية الحالية. أضف مهمة بالأعلى أو استخرج بنود العمل من ملف.',
       clearCompleted: 'مسح المكتملة',
+      deleteConfirmTitle: 'حذف هذه المهمة؟',
+      deleteConfirmBody: 'ستُزال هذه المهمة من مساحة عملك المحلية.',
+      confirmDelete: 'حذف',
     },
     workspace: {
       title: 'المساحة الشخصية',
@@ -1102,6 +1160,23 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       autosaved: 'محفوظ محلياً',
       openAbout: 'عن ORBIT',
       backupNote: 'تبقى جميع بيانات مساحتك على جهازك. يمكنك تصدير نسخة احتياطية بصيغة JSON في أي وقت.',
+      appearanceHeading: 'المظهر',
+      appearanceDesc: 'اختر السمة اللونية ووضع الإضاءة. تُطبّق التغييرات فوراً وتُحفظ تلقائياً.',
+      modeLabel: 'وضع الإضاءة',
+      modeDark: 'داكن',
+      modeLight: 'فاتح',
+      themeLabel: 'السمة اللونية',
+      livePreviewLabel: 'معاينة فورية',
+      livePreviewTitle: 'Think Smarter. Work Beyond.',
+      livePreviewBody: 'معاينة لتناسق الأسطح والخطوط وعناصر التمييز مع السمة والوضع المختارين.',
+      livePreviewAction: 'إجراء رئيسي',
+      appearanceSaved: 'محفوظ تلقائياً',
+      searchNotesPlaceholder: 'ابحث في الملاحظات...',
+      noNotesMatch: 'لا توجد ملاحظات مطابقة للبحث.',
+      deleteNoteConfirmTitle: 'حذف هذه الملاحظة؟',
+      deleteNoteConfirmBody: 'ستُحذف هذه الملاحظة نهائياً من مساحة عملك المحلية.',
+      settingsHeading: 'الإعدادات',
+      privacyNote: 'تحليل الملفات يبقى محلياً 100% على جهازك ولا يُرفع إطلاقاً إلى Firebase أو المزامنة السحابية.',
     },
     onboarding: {
       title: 'مرحباً بك في ORBIT',

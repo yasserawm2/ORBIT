@@ -62,61 +62,6 @@ export function stripHtmlTags(input: string): string {
     .trim();
 }
 
-export const DISALLOWED_RECOVERY_TYPES = new Set([
-  'erratum',
-  'retraction',
-  'correction',
-  'peer-review',
-  'component',
-]);
-
-function decodeHtmlEntities(input: string): string {
-  return input
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/gi, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&#(\d+);/g, (full, dec) => {
-      const code = Number(dec);
-      if (!Number.isInteger(code) || code < 32 || code > 0x10ffff) return full;
-      try {
-        return String.fromCodePoint(code);
-      } catch {
-        return full;
-      }
-    })
-    .replace(/&#x([0-9a-f]+);/gi, (full, hex) => {
-      const code = parseInt(hex, 16);
-      if (!Number.isInteger(code) || code < 32 || code > 0x10ffff) return full;
-      try {
-        return String.fromCodePoint(code);
-      } catch {
-        return full;
-      }
-    })
-    .replace(/&amp;/g, '&');
-}
-
-// Strips real HTML/XML tags and comments while preserving mathematical/statistical
-// inequalities such as "p < 0.05", "Group A < 50%", and "Group B > 80%".
-const REAL_HTML_TAG_REGEX =
-  /<!--[\s\S]*?-->|<\/[a-zA-Z][a-zA-Z0-9:_-]*\s*>|<[a-zA-Z][a-zA-Z0-9:_-]*(?:\s+[a-zA-Z_:][\w:.-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))*\s*\/?>/g;
-
-export function stripHtmlTags(input: string): string {
-  let text = String(input || '');
-  // Decode up to 2 passes to handle double-encoded Crossref entities (e.g. &amp;lt;b&amp;gt;)
-  for (let i = 0; i < 2; i += 1) {
-    const next = decodeHtmlEntities(text);
-    if (next === text) break;
-    text = next;
-  }
-  return text
-    .replace(REAL_HTML_TAG_REGEX, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 export type UncertainMetadataField = 'title' | 'authors' | 'publisher' | 'year' | 'doi';
 
 export type DoiVerificationStatus =

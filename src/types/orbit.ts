@@ -1,5 +1,15 @@
 export type Language = 'en' | 'ar';
 
+export type OrbitTheme =
+  | 'ocean-blue'
+  | 'midnight-black'
+  | 'burgundy'
+  | 'emerald'
+  | 'violet'
+  | 'silver';
+
+export type OrbitAppearance = 'dark' | 'light';
+
 export type NavSection =
   | 'home'
   | 'assistant'

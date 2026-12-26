@@ -180,13 +180,13 @@ export function AssistantView({
 
   return (
     <div className="flex flex-col h-[calc(100dvh-56px-62px-max(0px,env(safe-area-inset-top,0px))-max(0.5rem,env(safe-area-inset-bottom,0px)))] lg:h-screen w-full max-w-4xl mx-auto">
-      {/* Top Workspace Toolbar */}
-      <div className="shrink-0 px-4 sm:px-6 lg:px-8 pt-4 pb-3 border-b border-[#94A3B8]/12 flex items-center justify-between gap-3">
+      {/* Top Toolbar */}
+      <div className="shrink-0 px-4 sm:px-6 lg:px-8 pt-4 pb-3 border-b border-[var(--orbit-border)] flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="font-display text-lg sm:text-xl font-semibold text-[#F4F7FC] truncate">
+          <h1 className="font-display text-lg sm:text-xl font-semibold text-[var(--orbit-text)] truncate">
             {activeThread ? activeThread.title : t.assistant.title}
           </h1>
-          <p className="text-xs text-[#8696B4] truncate">
+          <p className="text-xs text-[var(--orbit-text-muted)] truncate">
             {t.assistant.modes[mode]} · {t.assistant.subtitle}
           </p>
         </div>
@@ -196,10 +196,10 @@ export function AssistantView({
             <button
               type="button"
               onClick={() => onTogglePinThread(activeThread.id)}
-              className={`min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+              className={`min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center transition-colors cursor-pointer orbit-focus-ring ${
                 activeThread.pinned
-                  ? 'bg-[#1D2B4D] text-[#A78BFA]'
-                  : 'text-[#8696B4] hover:bg-[#121B33] hover:text-[#E2E8F0]'
+                  ? 'bg-[var(--orbit-accent-tint)] text-[var(--orbit-accent-soft)]'
+                  : 'text-[var(--orbit-text-muted)] hover:bg-[var(--orbit-hover)] hover:text-[var(--orbit-text)]'
               }`}
               aria-label={activeThread.pinned ? t.assistant.unpinThread : t.assistant.pinThread}
               title={activeThread.pinned ? t.assistant.unpinThread : t.assistant.pinThread}
@@ -210,7 +210,7 @@ export function AssistantView({
           <button
             type="button"
             onClick={() => setShowThreadsSheet(true)}
-            className="lg:hidden min-h-[40px] px-3 rounded-xl text-xs font-medium text-[#C6D1E6] hover:bg-[#121B33] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className="lg:hidden min-h-[40px] px-3 rounded-xl text-xs font-medium text-[var(--orbit-text-secondary)] hover:bg-[var(--orbit-hover)] flex items-center gap-1.5 whitespace-nowrap cursor-pointer orbit-focus-ring"
           >
             <History className="w-4 h-4" />
             <span>{t.assistant.threads}</span>
@@ -218,7 +218,7 @@ export function AssistantView({
           <button
             type="button"
             onClick={onNewChat}
-            className="min-h-[40px] px-3 rounded-xl border border-[#94A3B8]/18 bg-[#0D1426] hover:bg-[#16223E] text-xs font-medium text-[#E2E8F0] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[40px] px-3 rounded-xl orbit-btn-secondary text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer orbit-focus-ring"
           >
             <Plus className="w-4 h-4" />
             <span className="hidden sm:inline">{t.assistant.newChat}</span>
@@ -226,18 +226,18 @@ export function AssistantView({
         </div>
       </div>
 
-      {/* Mode Switcher Segmented Control */}
+      {/* Mode Segmented Control & Notices */}
       <div className="shrink-0 px-4 sm:px-6 lg:px-8 pt-3 space-y-2.5">
-        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#0D1426] border border-[#94A3B8]/12 max-w-full overflow-x-auto">
+        <div className="inline-flex items-center gap-1 p-1 rounded-xl orbit-segmented max-w-full overflow-x-auto">
           {modes.map((m) => (
             <button
               key={m}
               type="button"
               onClick={() => setMode(m)}
-              className={`min-h-[34px] px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`min-h-[34px] px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer orbit-focus-ring ${
                 mode === m
-                  ? 'bg-[#1D2B4D] text-[#F4F7FC]'
-                  : 'text-[#8696B4] hover:text-[#CBD5E1]'
+                  ? 'bg-[var(--orbit-surface)] text-[var(--orbit-text)] shadow-[var(--orbit-shadow-sm)] border border-[var(--orbit-border)]'
+                  : 'text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] border border-transparent'
               }`}
             >
               {t.assistant.modes[m]}
@@ -248,17 +248,17 @@ export function AssistantView({
         {demoNotice && (
           <div
             role="status"
-            className="rounded-xl bg-[#1A1C33] border border-[#A78BFA]/30 px-3.5 py-2.5 text-xs sm:text-[13px] text-[#E2DCF8] flex items-start justify-between gap-3"
+            className="rounded-xl bg-[var(--orbit-info-bg)] border border-[var(--orbit-info-border)] px-3.5 py-2.5 text-xs sm:text-[13px] text-[var(--orbit-info-text)] flex items-start justify-between gap-3"
           >
             <div className="flex items-start gap-2 min-w-0">
-              <AlertCircle className="w-4 h-4 text-[#A78BFA] shrink-0 mt-0.5" />
+              <AlertCircle className="w-4 h-4 text-[var(--orbit-info-accent)] shrink-0 mt-0.5" />
               <span className="leading-relaxed">{demoNotice}</span>
             </div>
             {onDismissDemoNotice && (
               <button
                 type="button"
                 onClick={onDismissDemoNotice}
-                className="p-0.5 text-[#A6A0C4] hover:text-white shrink-0 cursor-pointer"
+                className="p-0.5 opacity-75 hover:opacity-100 shrink-0 cursor-pointer"
                 aria-label={t.common.close}
               >
                 <X className="w-3.5 h-3.5" />
@@ -270,17 +270,17 @@ export function AssistantView({
         {storageWarning && (
           <div
             role="alert"
-            className="rounded-xl bg-[#261D12] border border-[#FBBF24]/30 px-3.5 py-2.5 text-xs sm:text-[13px] text-[#FEF3C7] flex items-start justify-between gap-3"
+            className="rounded-xl bg-[var(--orbit-warning-bg)] border border-[var(--orbit-warning-border)] px-3.5 py-2.5 text-xs sm:text-[13px] text-[var(--orbit-warning-text)] flex items-start justify-between gap-3"
           >
             <div className="flex items-start gap-2 min-w-0">
-              <AlertCircle className="w-4 h-4 text-[#FBBF24] shrink-0 mt-0.5" />
+              <AlertCircle className="w-4 h-4 text-[var(--orbit-warning-accent)] shrink-0 mt-0.5" />
               <span className="leading-relaxed">{t.assistant.storageWarning}</span>
             </div>
             {onDismissStorageWarning && (
               <button
                 type="button"
                 onClick={onDismissStorageWarning}
-                className="p-0.5 text-[#FDE68A] hover:text-white shrink-0 cursor-pointer"
+                className="p-0.5 opacity-75 hover:opacity-100 shrink-0 cursor-pointer"
                 aria-label={t.common.close}
               >
                 <X className="w-3.5 h-3.5" />
@@ -295,10 +295,10 @@ export function AssistantView({
         {!activeThread || activeThread.messages.length === 0 ? (
           <div className="h-full flex flex-col justify-center items-start max-w-2xl mx-auto py-8">
             <OrbitLogo size={32} showWordmark={false} />
-            <h2 className="mt-5 font-display text-2xl sm:text-3xl font-semibold text-[#F4F7FC]">
+            <h2 className="mt-5 font-display text-2xl sm:text-3xl font-semibold text-[var(--orbit-text)]">
               {t.assistant.emptyTitle}
             </h2>
-            <p className="mt-2.5 text-sm sm:text-[15px] leading-relaxed text-[#9BAAC4] max-w-lg">
+            <p className="mt-2.5 text-sm sm:text-[15px] leading-relaxed text-[var(--orbit-text-secondary)] max-w-lg">
               {t.assistant.emptySub}
             </p>
             <div className="mt-7 grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full">
@@ -307,7 +307,7 @@ export function AssistantView({
                   key={starter}
                   type="button"
                   onClick={() => onSendMessage(starter, mode, attachedFile)}
-                  className="text-start p-4 rounded-xl orbit-surface hover:bg-[#121B33] hover:border-[#6366F1]/40 text-sm text-[#DCE4F4] leading-snug transition-colors cursor-pointer min-h-[56px]"
+                  className="text-start p-4 rounded-xl orbit-surface hover:bg-[var(--orbit-elevated)] hover:border-[var(--orbit-border-strong)] text-sm text-[var(--orbit-text)] leading-snug transition-colors cursor-pointer min-h-[56px] orbit-focus-ring"
                 >
                   {starter}
                 </button>
@@ -325,9 +325,9 @@ export function AssistantView({
                   className={`animate-fade-up ${isUser ? 'flex justify-end' : 'flex justify-start'}`}
                 >
                   {isUser ? (
-                    <div className="max-w-[88%] sm:max-w-[78%] rounded-2xl bg-[#182545] border border-[#6366F1]/25 px-4 py-3 text-[15px] leading-[1.6] text-[#F4F7FC]">
+                    <div className="max-w-[88%] sm:max-w-[78%] rounded-2xl bg-[var(--orbit-elevated)] border border-[var(--orbit-border-strong)] px-4 py-3 text-[15px] leading-[1.6] text-[var(--orbit-text)]">
                       {msg.attachedFileName && (
-                        <div className="text-xs text-[#93C5FD] mb-1.5 flex items-center gap-1.5">
+                        <div className="text-xs text-[var(--orbit-accent-soft)] mb-1.5 flex items-center gap-1.5">
                           <Paperclip className="w-3.5 h-3.5 shrink-0" />
                           <span className="truncate">{msg.attachedFileName}</span>
                         </div>
@@ -336,15 +336,17 @@ export function AssistantView({
                     </div>
                   ) : (
                     <div className="w-full max-w-3xl">
-                      <div className="flex items-center gap-2 mb-2 text-xs text-[#8696B4]">
+                      <div className="flex items-center gap-2 mb-2 text-xs text-[var(--orbit-text-muted)]">
                         <OrbitLogo size={16} showWordmark={false} />
-                        <span className="font-medium text-[#DCE4F4]">{t.assistant.orbitLabel}</span>
+                        <span className="font-medium text-[var(--orbit-text)]">
+                          {t.assistant.orbitLabel}
+                        </span>
                         <span aria-hidden="true">·</span>
                         <span>{t.assistant.modes[msg.mode]}</span>
                         {msg.source === 'demo' && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="text-[#C4B5FD]">
+                            <span className="text-[var(--orbit-accent-soft)]">
                               {language === 'ar' ? 'وضع تجريبي' : 'Demo Mode'}
                             </span>
                           </>
@@ -353,15 +355,15 @@ export function AssistantView({
 
                       <div className="ps-6 sm:ps-7">
                         {msg.isError ? (
-                          <div className="rounded-xl bg-[#2A141D] border border-[#F87171]/35 px-4 py-3 text-sm text-[#FECACA] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="rounded-xl bg-[var(--orbit-danger-bg)] border border-[var(--orbit-danger-border)] px-4 py-3 text-sm text-[var(--orbit-danger-text)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                             <div className="flex items-start gap-2.5">
-                              <AlertCircle className="w-4 h-4 text-[#FCA5A5] shrink-0 mt-0.5" />
+                              <AlertCircle className="w-4 h-4 text-[var(--orbit-danger)] shrink-0 mt-0.5" />
                               <span className="leading-relaxed">{msg.content}</span>
                             </div>
                             <button
                               type="button"
                               onClick={() => onRegenerate(msg.id)}
-                              className="min-h-[34px] px-3 rounded-lg bg-[#3B1D28] hover:bg-[#4A2433] text-xs font-medium text-[#FEE2E2] inline-flex items-center gap-1.5 whitespace-nowrap self-start sm:self-auto cursor-pointer shrink-0"
+                              className="min-h-[36px] px-3 rounded-lg bg-[var(--orbit-surface)] border border-[var(--orbit-danger-border)] hover:bg-[var(--orbit-hover)] text-xs font-medium text-[var(--orbit-text)] inline-flex items-center gap-1.5 whitespace-nowrap self-start sm:self-auto cursor-pointer shrink-0"
                             >
                               <RefreshCw className="w-3.5 h-3.5" />
                               <span>{t.assistant.regenerate}</span>
@@ -370,8 +372,8 @@ export function AssistantView({
                         ) : msg.content ? (
                           <FormattedText text={msg.content} />
                         ) : (
-                          <div className="inline-flex items-center gap-2 text-sm text-[#9BAAC4] py-1">
-                            <Loader2 className="w-4 h-4 animate-spin text-[#818CF8]" />
+                          <div className="inline-flex items-center gap-2 text-sm text-[var(--orbit-text-muted)] py-1">
+                            <Loader2 className="w-4 h-4 animate-spin text-[var(--orbit-accent-soft)]" />
                             <span>{t.assistant.thinking}</span>
                           </div>
                         )}
@@ -381,10 +383,10 @@ export function AssistantView({
                             <button
                               type="button"
                               onClick={() => handleCopy(msg)}
-                              className="min-h-[34px] px-2.5 rounded-lg text-xs text-[#8696B4] hover:text-[#F4F7FC] hover:bg-[#121B33] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                              className="min-h-[34px] px-2.5 rounded-lg text-xs text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] hover:bg-[var(--orbit-hover)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                             >
                               {copiedId === msg.id ? (
-                                <Check className="w-3.5 h-3.5 text-[#60A5FA]" />
+                                <Check className="w-3.5 h-3.5 text-[var(--orbit-accent-soft)]" />
                               ) : (
                                 <Copy className="w-3.5 h-3.5" />
                               )}
@@ -394,10 +396,10 @@ export function AssistantView({
                             <button
                               type="button"
                               onClick={() => handleSave(msg)}
-                              className="min-h-[34px] px-2.5 rounded-lg text-xs text-[#8696B4] hover:text-[#F4F7FC] hover:bg-[#121B33] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                              className="min-h-[34px] px-2.5 rounded-lg text-xs text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] hover:bg-[var(--orbit-hover)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                             >
                               {savedIds.has(msg.id) ? (
-                                <Check className="w-3.5 h-3.5 text-[#A78BFA]" />
+                                <Check className="w-3.5 h-3.5 text-[var(--orbit-accent-soft)]" />
                               ) : (
                                 <Bookmark className="w-3.5 h-3.5" />
                               )}
@@ -409,10 +411,10 @@ export function AssistantView({
                             <button
                               type="button"
                               onClick={() => handleAddTask(msg)}
-                              className="min-h-[34px] px-2.5 rounded-lg text-xs text-[#8696B4] hover:text-[#F4F7FC] hover:bg-[#121B33] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                              className="min-h-[34px] px-2.5 rounded-lg text-xs text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] hover:bg-[var(--orbit-hover)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                             >
                               {taskedIds.has(msg.id) ? (
-                                <Check className="w-3.5 h-3.5 text-[#60A5FA]" />
+                                <Check className="w-3.5 h-3.5 text-[var(--orbit-accent-soft)]" />
                               ) : (
                                 <CheckSquare className="w-3.5 h-3.5" />
                               )}
@@ -425,7 +427,7 @@ export function AssistantView({
                               <button
                                 type="button"
                                 onClick={() => onRegenerate(msg.id)}
-                                className="min-h-[34px] px-2.5 rounded-lg text-xs text-[#8696B4] hover:text-[#F4F7FC] hover:bg-[#121B33] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                                className="min-h-[34px] px-2.5 rounded-lg text-xs text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] hover:bg-[var(--orbit-hover)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                               >
                                 <RefreshCw className="w-3.5 h-3.5" />
                                 <span>{t.assistant.regenerate}</span>
@@ -441,7 +443,7 @@ export function AssistantView({
                                 key={suggestion}
                                 type="button"
                                 onClick={() => onSendMessage(suggestion, mode, attachedFile)}
-                                className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#94A3B8]/16 bg-[#0D1426] hover:bg-[#16223E] text-xs text-[#C6D1E6] hover:text-white transition-colors cursor-pointer text-start"
+                                className="min-h-[36px] px-3 py-1.5 rounded-xl orbit-btn-secondary text-xs text-[var(--orbit-text-secondary)] hover:text-[var(--orbit-text)] transition-colors cursor-pointer text-start"
                               >
                                 {suggestion}
                               </button>
@@ -460,20 +462,20 @@ export function AssistantView({
       </div>
 
       {/* Composer Footer */}
-      <div className="shrink-0 px-4 sm:px-6 lg:px-8 pt-2 pb-4 border-t border-[#94A3B8]/10 bg-[#070B17]">
+      <div className="shrink-0 px-4 sm:px-6 lg:px-8 pt-2 pb-4 border-t border-[var(--orbit-border)] bg-[var(--orbit-bg)]">
         {attachedFile && (
-          <div className="mb-2 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#121B33] border border-[#6366F1]/25 text-xs text-[#DCE4F4]">
+          <div className="mb-2 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--orbit-elevated)] border border-[var(--orbit-border-strong)] text-xs text-[var(--orbit-text)]">
             <span className="flex items-center gap-2 min-w-0">
-              <Paperclip className="w-3.5 h-3.5 text-[#60A5FA] shrink-0" />
+              <Paperclip className="w-3.5 h-3.5 text-[var(--orbit-accent-soft)] shrink-0" />
               <span className="truncate font-medium">{attachedFile.name}</span>
-              <span className="text-[#8696B4] shrink-0 tabular-nums">
+              <span className="text-[var(--orbit-text-muted)] shrink-0 tabular-nums">
                 · {attachedFile.wordCount} {t.files.words}
               </span>
             </span>
             <button
               type="button"
               onClick={() => setAttachedFileId(null)}
-              className="p-1 text-[#8696B4] hover:text-white cursor-pointer shrink-0"
+              className="p-1 text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] cursor-pointer shrink-0"
               aria-label={t.assistant.removeFile}
             >
               <X className="w-3.5 h-3.5" />
@@ -483,19 +485,22 @@ export function AssistantView({
 
         <div className="relative">
           {showAttachMenu && (
-            <div className="absolute bottom-full start-0 mb-2 w-72 max-w-[calc(100vw-2rem)] rounded-2xl bg-[#0F172A] border border-[#94A3B8]/20 shadow-xl p-2 z-20">
-              <div className="flex items-center justify-between px-2.5 py-1.5 text-xs font-medium text-[#8696B4]">
+            <div className="absolute bottom-full start-0 mb-2 w-72 max-w-[calc(100vw-2rem)] rounded-2xl orbit-surface-elevated p-2 z-20">
+              <div className="flex items-center justify-between px-2.5 py-1.5 text-xs font-medium text-[var(--orbit-text-muted)]">
                 <span>{t.assistant.chooseFile}</span>
                 <button
                   type="button"
                   onClick={() => setShowAttachMenu(false)}
-                  className="text-[#8696B4] hover:text-white cursor-pointer"
+                  className="text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] cursor-pointer"
+                  aria-label={t.common.close}
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
               {files.length === 0 ? (
-                <p className="px-2.5 py-3 text-xs text-[#8696B4]">{t.assistant.noFilesToAttach}</p>
+                <p className="px-2.5 py-3 text-xs text-[var(--orbit-text-muted)]">
+                  {t.assistant.noFilesToAttach}
+                </p>
               ) : (
                 <div className="max-h-48 overflow-y-auto orbit-scrollbar space-y-1">
                   {files.map((file) => (
@@ -506,10 +511,10 @@ export function AssistantView({
                         setAttachedFileId(file.id);
                         setShowAttachMenu(false);
                       }}
-                      className="w-full text-start px-2.5 py-2 rounded-xl hover:bg-[#192646] text-xs text-[#E2E8F0] flex items-center justify-between gap-2 cursor-pointer"
+                      className="w-full text-start px-2.5 py-2 rounded-xl hover:bg-[var(--orbit-hover)] text-xs text-[var(--orbit-text)] flex items-center justify-between gap-2 cursor-pointer"
                     >
                       <span className="truncate">{file.name}</span>
-                      <span className="text-[#8696B4] font-mono tabular-nums shrink-0">
+                      <span className="text-[var(--orbit-text-muted)] font-mono tabular-nums shrink-0">
                         {file.extension.toUpperCase()}
                       </span>
                     </button>
@@ -521,12 +526,12 @@ export function AssistantView({
 
           <form
             onSubmit={handleSubmit}
-            className="rounded-2xl bg-[#0D1426] border border-[#94A3B8]/20 focus-within:border-[#6366F1]/65 focus-within:ring-2 focus-within:ring-[#6366F1]/20 p-1.5 flex items-end gap-1.5 transition-all"
+            className="rounded-2xl bg-[var(--orbit-surface)] border border-[var(--orbit-border-strong)] focus-within:border-[var(--orbit-accent)] focus-within:ring-2 focus-within:ring-[var(--orbit-accent-tint)] p-1.5 flex items-end gap-1.5 transition-all"
           >
             <button
               type="button"
               onClick={() => setShowAttachMenu((v) => !v)}
-              className="min-h-[44px] min-w-[44px] rounded-xl text-[#8696B4] hover:text-[#F4F7FC] hover:bg-[#16223E] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+              className="min-h-[44px] min-w-[44px] rounded-xl text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] hover:bg-[var(--orbit-hover)] flex items-center justify-center shrink-0 transition-colors cursor-pointer orbit-focus-ring"
               aria-label={t.assistant.attachFile}
               title={t.assistant.attachFile}
             >
@@ -541,14 +546,14 @@ export function AssistantView({
               onKeyDown={handleKeyDown}
               enterKeyHint="send"
               placeholder={t.assistant.inputPlaceholder}
-              className="flex-1 min-w-0 max-h-[140px] resize-none bg-transparent py-2.5 px-1 text-[15px] leading-snug text-[#F4F7FC] placeholder:text-[#7E8FAD] focus:outline-none"
+              className="flex-1 min-w-0 max-h-[140px] resize-none bg-transparent py-2.5 px-1 text-[15px] leading-snug text-[var(--orbit-text)] placeholder:text-[var(--orbit-text-muted)] focus:outline-none"
             />
 
             {isStreaming ? (
               <button
                 type="button"
                 onClick={onStopStreaming}
-                className="min-h-[44px] min-w-[44px] px-3 rounded-xl bg-[#1E293B] hover:bg-[#293548] text-[#F4F7FC] flex items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer"
+                className="min-h-[44px] min-w-[44px] px-3 rounded-xl bg-[var(--orbit-elevated)] hover:bg-[var(--orbit-hover)] border border-[var(--orbit-border-strong)] text-[var(--orbit-text)] flex items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer"
                 aria-label={t.assistant.stop}
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
@@ -557,7 +562,7 @@ export function AssistantView({
               <button
                 type="submit"
                 disabled={!input.trim()}
-                className="min-h-[44px] min-w-[44px] px-3.5 rounded-xl bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] hover:from-[#4338CA] hover:to-[#6D28D9] disabled:opacity-40 disabled:cursor-not-allowed text-white flex items-center justify-center gap-1.5 shrink-0 transition-all cursor-pointer"
+                className="min-h-[44px] min-w-[44px] px-3.5 rounded-xl orbit-btn-primary disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
                 aria-label={t.assistant.send}
               >
                 <Send className={`w-4 h-4 ${isRtl ? 'scale-x-[-1]' : ''}`} />
@@ -566,7 +571,7 @@ export function AssistantView({
           </form>
         </div>
 
-        <p className="mt-2 text-center text-[11px] text-[#7384A2]">
+        <p className="mt-2 text-center text-[11px] text-[var(--orbit-text-muted)]">
           {t.assistant.demoDisclaimer}
         </p>
       </div>
@@ -574,16 +579,22 @@ export function AssistantView({
       {/* Mobile Threads Bottom Sheet */}
       {showThreadsSheet && (
         <div
-          className="lg:hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end"
+          className="lg:hidden fixed inset-0 z-50 bg-[var(--orbit-scrim)] backdrop-blur-sm flex items-end"
           onClick={() => setShowThreadsSheet(false)}
         >
           <div
-            className="w-full max-h-[75dvh] rounded-t-3xl bg-[#0D1426] border-t border-[#94A3B8]/20 px-4 pt-4 pb-safe flex flex-col"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t.assistant.threads}
+            className="w-full max-h-[75dvh] rounded-t-3xl bg-[var(--orbit-surface)] border-t border-[var(--orbit-border-strong)] px-4 pt-4 pb-safe flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="w-10 h-1 rounded-full bg-[#334155] mx-auto mb-3" aria-hidden="true" />
-            <div className="flex items-center justify-between pb-3 border-b border-[#94A3B8]/12">
-              <h2 className="font-display text-base font-semibold text-[#F4F7FC]">
+            <div
+              className="w-10 h-1 rounded-full bg-[var(--orbit-border-strong)] mx-auto mb-3"
+              aria-hidden="true"
+            />
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--orbit-border)]">
+              <h2 className="font-display text-base font-semibold text-[var(--orbit-text)]">
                 {t.assistant.threads}
               </h2>
               <button
@@ -592,7 +603,7 @@ export function AssistantView({
                   onNewChat();
                   setShowThreadsSheet(false);
                 }}
-                className="min-h-[38px] px-3 rounded-xl bg-[#1A2542] text-xs font-medium text-[#F4F7FC] flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[38px] px-3 rounded-xl orbit-btn-primary text-xs font-medium flex items-center gap-1.5 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>{t.assistant.newChat}</span>
@@ -600,21 +611,23 @@ export function AssistantView({
             </div>
             <div className="py-3 space-y-2">
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-[#7384A2] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-[var(--orbit-text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
                 <input
                   type="text"
                   value={threadSearch}
                   onChange={(e) => setThreadSearch(e.target.value)}
                   placeholder={t.assistant.searchThreadsPlaceholder}
-                  className="w-full min-h-[40px] rounded-xl bg-[#070B17] border border-[#94A3B8]/16 ps-9 pe-3 text-xs text-[#F4F7FC] placeholder:text-[#7E8FAD] focus:outline-none focus:border-[#6366F1]/60"
+                  className="w-full min-h-[40px] rounded-xl orbit-input ps-9 pe-3 text-xs"
                 />
               </div>
-              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#070B17] border border-[#94A3B8]/12 w-full">
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl orbit-segmented w-full">
                 <button
                   type="button"
                   onClick={() => setThreadFilter('all')}
                   className={`flex-1 min-h-[34px] rounded-lg text-xs font-medium cursor-pointer ${
-                    threadFilter === 'all' ? 'bg-[#1D2B4D] text-[#F4F7FC]' : 'text-[#8696B4]'
+                    threadFilter === 'all'
+                      ? 'bg-[var(--orbit-surface)] text-[var(--orbit-text)] border border-[var(--orbit-border)]'
+                      : 'text-[var(--orbit-text-muted)]'
                   }`}
                 >
                   {t.assistant.filterAll}
@@ -623,7 +636,9 @@ export function AssistantView({
                   type="button"
                   onClick={() => setThreadFilter('pinned')}
                   className={`flex-1 min-h-[34px] rounded-lg text-xs font-medium cursor-pointer ${
-                    threadFilter === 'pinned' ? 'bg-[#1D2B4D] text-[#F4F7FC]' : 'text-[#8696B4]'
+                    threadFilter === 'pinned'
+                      ? 'bg-[var(--orbit-surface)] text-[var(--orbit-text)] border border-[var(--orbit-border)]'
+                      : 'text-[var(--orbit-text-muted)]'
                   }`}
                 >
                   {t.assistant.filterPinned}
@@ -632,13 +647,17 @@ export function AssistantView({
             </div>
             <div className="flex-1 overflow-y-auto orbit-scrollbar pb-2 space-y-1">
               {filteredSheetThreads.length === 0 ? (
-                <p className="px-3 py-4 text-xs text-[#8696B4]">{t.assistant.noMatchThreads}</p>
+                <p className="px-3 py-4 text-xs text-[var(--orbit-text-muted)]">
+                  {t.assistant.noMatchThreads}
+                </p>
               ) : (
                 filteredSheetThreads.map((th) => (
                   <div
                     key={th.id}
                     className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl ${
-                      th.id === activeThreadId ? 'bg-[#1A2542] text-white' : 'text-[#CBD5E1] hover:bg-[#121B33]'
+                      th.id === activeThreadId
+                        ? 'bg-[var(--orbit-elevated)] text-[var(--orbit-text)]'
+                        : 'text-[var(--orbit-text-secondary)] hover:bg-[var(--orbit-hover)]'
                     }`}
                   >
                     <button
@@ -649,13 +668,13 @@ export function AssistantView({
                       }}
                       className="flex-1 text-start text-sm truncate cursor-pointer flex items-center gap-2 min-w-0"
                     >
-                      {th.pinned && <Pin className="w-3 h-3 text-[#A78BFA] shrink-0" />}
+                      {th.pinned && <Pin className="w-3 h-3 text-[var(--orbit-accent-soft)] shrink-0" />}
                       <span className="truncate">{th.title}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => onDeleteThread(th.id)}
-                      className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-[#8696B4] hover:text-[#F87171] cursor-pointer shrink-0"
+                      className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-[var(--orbit-text-muted)] hover:text-[var(--orbit-danger)] cursor-pointer shrink-0"
                       aria-label={t.assistant.deleteThread}
                     >
                       <Trash2 className="w-4 h-4" />

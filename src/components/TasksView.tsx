@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -64,7 +64,18 @@ export function TasksView({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editPriority, setEditPriority] = useState<TaskPriority>('medium');
+  const [editCategory, setEditCategory] = useState<TaskCategory>('focus');
   const [editDueDate, setEditDueDate] = useState('');
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!pendingDeleteId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPendingDeleteId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingDeleteId]);
 
   const handleBuildPlan = async () => {
     if (isPlanning) return;
@@ -96,7 +107,11 @@ export function TasksView({
       if (filter === 'active' && task.completed) return false;
       if (filter === 'completed' && !task.completed) return false;
       if (filter === 'high' && task.priority !== 'high') return false;
-      if (q && !task.title.toLowerCase().includes(q) && !(task.notes || '').toLowerCase().includes(q)) {
+      if (
+        q &&
+        !task.title.toLowerCase().includes(q) &&
+        !(task.notes || '').toLowerCase().includes(q)
+      ) {
         return false;
       }
       return true;
@@ -114,6 +129,7 @@ export function TasksView({
     setEditingId(task.id);
     setEditTitle(task.title);
     setEditPriority(task.priority);
+    setEditCategory(task.category);
     setEditDueDate(task.dueDate);
   };
 
@@ -122,6 +138,7 @@ export function TasksView({
     onUpdateTask(editingId, {
       title: editTitle.trim(),
       priority: editPriority,
+      category: editCategory,
       dueDate: editDueDate,
     });
     setEditingId(null);
@@ -130,25 +147,25 @@ export function TasksView({
   const filters: TaskFilter[] = ['all', 'active', 'completed', 'high'];
 
   const priorityTextColor: Record<TaskPriority, string> = {
-    high: 'text-[#FDA4AF]',
-    medium: 'text-[#93C5FD]',
-    low: 'text-[#9BAAC4]',
+    high: 'text-[var(--orbit-danger)]',
+    medium: 'text-[var(--orbit-accent-soft)]',
+    low: 'text-[var(--orbit-text-muted)]',
   };
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-10 py-6 sm:py-10 animate-fade-up">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
         <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#F4F7FC]">
+          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[var(--orbit-text)]">
             {t.tasks.title}
           </h1>
-          <p className="mt-1 text-sm text-[#8696B4]">
+          <p className="mt-1 text-sm text-[var(--orbit-text-muted)]">
             {t.tasks.subtitle} ·{' '}
-            <span className="tabular-nums text-[#CBD5E1]">
+            <span className="font-mono tabular-nums text-[var(--orbit-text-secondary)]">
               {remainingCount} {t.tasks.remainingCount}
             </span>{' '}
             ·{' '}
-            <span className="tabular-nums">
+            <span className="font-mono tabular-nums">
               {completedCount} {t.tasks.completedCount}
             </span>
           </p>
@@ -158,12 +175,12 @@ export function TasksView({
           type="button"
           onClick={handleBuildPlan}
           disabled={isPlanning}
-          className="min-h-[40px] px-4 rounded-xl border border-[#6366F1]/40 bg-[#141F3D] hover:bg-[#1C2B52] disabled:opacity-60 text-xs font-medium text-[#E2E8F0] inline-flex items-center gap-2 whitespace-nowrap self-start sm:self-auto cursor-pointer transition-colors"
+          className="min-h-[40px] px-4 rounded-xl orbit-btn-secondary disabled:opacity-60 text-xs font-medium inline-flex items-center gap-2 whitespace-nowrap self-start sm:self-auto cursor-pointer orbit-focus-ring"
         >
           {isPlanning ? (
-            <Loader2 className="w-4 h-4 animate-spin text-[#A78BFA]" />
+            <Loader2 className="w-4 h-4 animate-spin text-[var(--orbit-accent-soft)]" />
           ) : (
-            <ListChecks className="w-4 h-4 text-[#A78BFA]" />
+            <ListChecks className="w-4 h-4 text-[var(--orbit-accent-soft)]" />
           )}
           <span>{t.tasks.autoPlan}</span>
         </button>
@@ -172,39 +189,45 @@ export function TasksView({
       {planNotice && (
         <div
           role="status"
-          className="mb-5 rounded-xl bg-[#1A1C33] border border-[#A78BFA]/30 px-4 py-3 text-sm text-[#E2DCF8] flex items-start gap-2.5"
+          className="mb-5 rounded-xl bg-[var(--orbit-info-bg)] border border-[var(--orbit-info-border)] px-4 py-3 text-sm text-[var(--orbit-info-text)] flex items-start gap-2.5"
         >
-          <AlertCircle className="w-4 h-4 text-[#A78BFA] shrink-0 mt-0.5" />
+          <AlertCircle className="w-4 h-4 text-[var(--orbit-info-accent)] shrink-0 mt-0.5" />
           <span>{planNotice}</span>
         </div>
       )}
 
       {planError && (
-        <div className="mb-5 rounded-xl bg-[#2A141D] border border-[#F87171]/35 px-4 py-3 text-sm text-[#FECACA] flex items-start gap-2.5">
-          <AlertCircle className="w-4 h-4 text-[#FCA5A5] shrink-0 mt-0.5" />
+        <div
+          role="alert"
+          className="mb-5 rounded-xl bg-[var(--orbit-danger-bg)] border border-[var(--orbit-danger-border)] px-4 py-3 text-sm text-[var(--orbit-danger-text)] flex items-start gap-2.5"
+        >
+          <AlertCircle className="w-4 h-4 text-[var(--orbit-danger)] shrink-0 mt-0.5" />
           <span>{planError}</span>
         </div>
       )}
 
       {/* Focus Plan Panel */}
       {focusPlan && (
-        <div className="mb-6 p-5 rounded-2xl bg-[#111B36] border border-[#6366F1]/35 animate-fade-up">
+        <div className="mb-6 p-5 rounded-2xl bg-[var(--orbit-accent-tint)] border border-[var(--orbit-accent)] animate-fade-up">
           <div className="flex items-center justify-between gap-3 mb-3">
-            <h2 className="font-display text-base font-semibold text-[#F4F7FC]">
+            <h2 className="font-display text-base font-semibold text-[var(--orbit-text)]">
               {t.tasks.focusPlanTitle}
             </h2>
             <button
               type="button"
               onClick={() => setFocusPlan(null)}
-              className="text-xs text-[#9BAAC4] hover:text-white inline-flex items-center gap-1 cursor-pointer"
+              className="text-xs text-[var(--orbit-text-secondary)] hover:text-[var(--orbit-text)] inline-flex items-center gap-1 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
               <span>{t.tasks.closePlan}</span>
             </button>
           </div>
-          <ol className="space-y-2 text-sm text-[#DCE4F4]">
+          <ol className="space-y-2 text-sm text-[var(--orbit-text)]">
             {focusPlan.map((slot, i) => (
-              <li key={i} className="font-mono text-[13px] sm:text-sm tabular-nums leading-relaxed">
+              <li
+                key={i}
+                className="font-mono text-[13px] sm:text-sm tabular-nums leading-relaxed"
+              >
                 {slot}
               </li>
             ))}
@@ -220,12 +243,12 @@ export function TasksView({
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder={t.tasks.newTaskPlaceholder}
-            className="flex-1 min-w-0 min-h-[44px] rounded-xl bg-[#070B17] border border-[#94A3B8]/18 focus:border-[#6366F1]/70 px-3.5 text-sm sm:text-[15px] text-[#F4F7FC] placeholder:text-[#7E8FAD] focus:outline-none"
+            className="flex-1 min-w-0 min-h-[44px] rounded-xl orbit-input px-3.5 text-sm sm:text-[15px]"
           />
           <button
             type="submit"
             disabled={!title.trim()}
-            className="min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] hover:from-[#4338CA] hover:to-[#6D28D9] disabled:opacity-45 text-white text-sm font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[44px] px-4 rounded-xl orbit-btn-primary disabled:opacity-45 text-sm font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer orbit-focus-ring"
           >
             <Plus className="w-4 h-4" />
             <span>{t.tasks.addTask}</span>
@@ -236,7 +259,7 @@ export function TasksView({
           <select
             value={priority}
             onChange={(e) => setPriority(e.target.value as TaskPriority)}
-            className="min-h-[38px] px-3 rounded-xl bg-[#070B17] border border-[#94A3B8]/16 text-[#DCE4F4] focus:outline-none focus:border-[#6366F1]"
+            className="min-h-[38px] px-3 rounded-xl orbit-input"
             aria-label="Priority"
           >
             <option value="high">{t.tasks.priorities.high}</option>
@@ -247,7 +270,7 @@ export function TasksView({
           <select
             value={category}
             onChange={(e) => setCategory(e.target.value as TaskCategory)}
-            className="min-h-[38px] px-3 rounded-xl bg-[#070B17] border border-[#94A3B8]/16 text-[#DCE4F4] focus:outline-none focus:border-[#6366F1]"
+            className="min-h-[38px] px-3 rounded-xl orbit-input"
             aria-label="Category"
           >
             <option value="focus">{t.tasks.categories.focus}</option>
@@ -260,7 +283,7 @@ export function TasksView({
             type="date"
             value={dueDate}
             onChange={(e) => setDueDate(e.target.value)}
-            className="min-h-[38px] px-3 rounded-xl bg-[#070B17] border border-[#94A3B8]/16 text-[#DCE4F4] font-mono tabular-nums focus:outline-none focus:border-[#6366F1]"
+            className="min-h-[38px] px-3 rounded-xl orbit-input font-mono tabular-nums"
             aria-label={t.tasks.dueDate}
           />
         </div>
@@ -268,14 +291,16 @@ export function TasksView({
 
       {/* Filters & Search */}
       <div className="mt-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#0D1426] border border-[#94A3B8]/12 max-w-full overflow-x-auto">
+        <div className="inline-flex items-center gap-1 p-1 rounded-xl orbit-segmented max-w-full overflow-x-auto">
           {filters.map((f) => (
             <button
               key={f}
               type="button"
               onClick={() => setFilter(f)}
-              className={`min-h-[34px] px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                filter === f ? 'bg-[#1D2B4D] text-[#F4F7FC]' : 'text-[#8696B4] hover:text-[#CBD5E1]'
+              className={`min-h-[34px] px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer orbit-focus-ring ${
+                filter === f
+                  ? 'bg-[var(--orbit-surface)] text-[var(--orbit-text)] shadow-[var(--orbit-shadow-sm)] border border-[var(--orbit-border)]'
+                  : 'text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] border border-transparent'
               }`}
             >
               {t.tasks.filters[f]}
@@ -284,25 +309,35 @@ export function TasksView({
         </div>
 
         <div className="relative sm:w-60">
-          <Search className="w-4 h-4 text-[#7384A2] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+          <Search className="w-4 h-4 text-[var(--orbit-text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t.tasks.searchPlaceholder}
-            className="w-full min-h-[40px] rounded-xl bg-[#0D1426] border border-[#94A3B8]/14 ps-9 pe-3 text-xs text-[#F4F7FC] placeholder:text-[#7E8FAD] focus:outline-none focus:border-[#6366F1]/60"
+            className="w-full min-h-[40px] rounded-xl orbit-input ps-9 pe-8 text-xs"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              className="absolute top-1/2 -translate-y-1/2 end-2.5 text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] cursor-pointer"
+              aria-label={t.common.close}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
       {/* Task List */}
-      <div className="mt-4 divide-y divide-[#94A3B8]/12 rounded-2xl orbit-surface overflow-hidden">
+      <div className="mt-4 divide-y divide-[var(--orbit-border)] rounded-2xl orbit-surface overflow-hidden">
         {filteredTasks.length === 0 ? (
-          <div className="p-8 text-start">
-            <h3 className="font-display text-base font-semibold text-[#F4F7FC]">
+          <div className="p-8 text-start space-y-1">
+            <h3 className="font-display text-base font-semibold text-[var(--orbit-text)]">
               {t.tasks.emptyTitle}
             </h3>
-            <p className="mt-1 text-sm text-[#8696B4]">{t.tasks.emptySub}</p>
+            <p className="text-sm text-[var(--orbit-text-muted)]">{t.tasks.emptySub}</p>
           </div>
         ) : (
           filteredTasks.map((task) => {
@@ -310,7 +345,7 @@ export function TasksView({
             return (
               <div
                 key={task.id}
-                className="px-4 py-3.5 hover:bg-[#111B33]/60 transition-colors"
+                className="px-4 py-3.5 hover:bg-[var(--orbit-hover)]/45 transition-colors"
               >
                 {isEditing ? (
                   <div className="space-y-2.5">
@@ -318,35 +353,52 @@ export function TasksView({
                       type="text"
                       value={editTitle}
                       onChange={(e) => setEditTitle(e.target.value)}
-                      className="w-full min-h-[40px] rounded-xl bg-[#070B17] border border-[#6366F1]/50 px-3 text-sm text-[#F4F7FC] focus:outline-none"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') saveEdit();
+                        if (e.key === 'Escape') setEditingId(null);
+                      }}
+                      className="w-full min-h-[40px] rounded-xl orbit-input px-3 text-sm"
                     />
                     <div className="flex flex-wrap items-center gap-2">
                       <select
                         value={editPriority}
                         onChange={(e) => setEditPriority(e.target.value as TaskPriority)}
-                        className="min-h-[36px] px-2.5 rounded-lg bg-[#070B17] border border-[#94A3B8]/16 text-xs text-[#DCE4F4]"
+                        className="min-h-[36px] px-2.5 rounded-lg orbit-input text-xs"
+                        aria-label="Priority"
                       >
                         <option value="high">{t.tasks.priorities.high}</option>
                         <option value="medium">{t.tasks.priorities.medium}</option>
                         <option value="low">{t.tasks.priorities.low}</option>
                       </select>
+                      <select
+                        value={editCategory}
+                        onChange={(e) => setEditCategory(e.target.value as TaskCategory)}
+                        className="min-h-[36px] px-2.5 rounded-lg orbit-input text-xs"
+                        aria-label="Category"
+                      >
+                        <option value="focus">{t.tasks.categories.focus}</option>
+                        <option value="research">{t.tasks.categories.research}</option>
+                        <option value="files">{t.tasks.categories.files}</option>
+                        <option value="followup">{t.tasks.categories.followup}</option>
+                      </select>
                       <input
                         type="date"
                         value={editDueDate}
                         onChange={(e) => setEditDueDate(e.target.value)}
-                        className="min-h-[36px] px-2.5 rounded-lg bg-[#070B17] border border-[#94A3B8]/16 text-xs font-mono text-[#DCE4F4]"
+                        className="min-h-[36px] px-2.5 rounded-lg orbit-input text-xs font-mono tabular-nums"
+                        aria-label={t.tasks.dueDate}
                       />
                       <button
                         type="button"
                         onClick={saveEdit}
-                        className="min-h-[36px] px-3 rounded-lg bg-[#4F46E5] text-white text-xs font-medium cursor-pointer"
+                        className="min-h-[36px] px-3 rounded-lg orbit-btn-primary text-xs font-medium cursor-pointer"
                       >
                         {t.tasks.saveChanges}
                       </button>
                       <button
                         type="button"
                         onClick={() => setEditingId(null)}
-                        className="min-h-[36px] px-3 rounded-lg text-xs text-[#9BAAC4] hover:text-white cursor-pointer"
+                        className="min-h-[36px] px-3 rounded-lg text-xs text-[var(--orbit-text-secondary)] hover:text-[var(--orbit-text)] cursor-pointer"
                       >
                         {t.tasks.cancel}
                       </button>
@@ -358,10 +410,10 @@ export function TasksView({
                       <button
                         type="button"
                         onClick={() => onToggleTask(task.id)}
-                        className={`mt-0.5 w-6 h-6 rounded-lg border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                        className={`mt-0.5 w-6 h-6 rounded-lg border flex items-center justify-center shrink-0 transition-colors cursor-pointer orbit-focus-ring ${
                           task.completed
-                            ? 'bg-[#4F46E5] border-[#4F46E5] text-white'
-                            : 'border-[#64748B] hover:border-[#818CF8]'
+                            ? 'bg-[var(--orbit-accent)] border-[var(--orbit-accent)] text-[var(--orbit-accent-fg)]'
+                            : 'border-[var(--orbit-border-strong)] hover:border-[var(--orbit-accent)]'
                         }`}
                         aria-label={task.completed ? t.tasks.markUndo : t.tasks.markDone}
                       >
@@ -372,16 +424,18 @@ export function TasksView({
                         <div
                           className={`text-sm sm:text-[15px] leading-snug ${
                             task.completed
-                              ? 'line-through text-[#7384A2]'
-                              : 'text-[#F4F7FC]'
+                              ? 'line-through text-[var(--orbit-text-muted)]'
+                              : 'text-[var(--orbit-text)]'
                           }`}
                         >
                           {task.title}
                         </div>
                         {task.notes && (
-                          <p className="mt-0.5 text-xs text-[#8696B4]">{task.notes}</p>
+                          <p className="mt-0.5 text-xs text-[var(--orbit-text-muted)]">
+                            {task.notes}
+                          </p>
                         )}
-                        <div className="mt-1.5 text-xs text-[#8696B4] flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <div className="mt-1.5 text-xs text-[var(--orbit-text-muted)] flex flex-wrap items-center gap-x-2 gap-y-1">
                           <span className={priorityTextColor[task.priority]}>
                             {t.tasks.priorities[task.priority]}
                           </span>
@@ -403,15 +457,15 @@ export function TasksView({
                       <button
                         type="button"
                         onClick={() => startEdit(task)}
-                        className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-[#7384A2] hover:text-[#F4F7FC] hover:bg-[#192646] cursor-pointer"
+                        className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] hover:bg-[var(--orbit-hover)] cursor-pointer"
                         aria-label={t.tasks.editTask}
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
-                        onClick={() => onDeleteTask(task.id)}
-                        className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-[#7384A2] hover:text-[#F87171] hover:bg-[#192646] cursor-pointer"
+                        onClick={() => setPendingDeleteId(task.id)}
+                        className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-[var(--orbit-text-muted)] hover:text-[var(--orbit-danger)] hover:bg-[var(--orbit-hover)] cursor-pointer"
                         aria-label={t.tasks.deleteTask}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -430,10 +484,55 @@ export function TasksView({
           <button
             type="button"
             onClick={onClearCompleted}
-            className="text-xs text-[#8696B4] hover:text-[#F4F7FC] transition-colors cursor-pointer"
+            className="text-xs text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] transition-colors cursor-pointer"
           >
             {t.tasks.clearCompleted} ({completedCount})
           </button>
+        </div>
+      )}
+
+      {/* Delete Task Confirmation Dialog */}
+      {pendingDeleteId && (
+        <div
+          className="fixed inset-0 z-50 bg-[var(--orbit-scrim)] backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPendingDeleteId(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="orbit-delete-task-title"
+            className="w-full max-w-sm rounded-2xl bg-[var(--orbit-surface)] border border-[var(--orbit-border-strong)] p-6 space-y-4 shadow-[var(--orbit-shadow-md)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3
+              id="orbit-delete-task-title"
+              className="font-display text-lg font-semibold text-[var(--orbit-text)]"
+            >
+              {t.tasks.deleteConfirmTitle}
+            </h3>
+            <p className="text-sm text-[var(--orbit-text-secondary)] leading-relaxed">
+              {t.tasks.deleteConfirmBody}
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteId(null)}
+                className="min-h-[40px] px-4 rounded-xl orbit-btn-secondary text-xs font-medium cursor-pointer"
+              >
+                {t.tasks.cancel}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteTask(pendingDeleteId);
+                  setPendingDeleteId(null);
+                }}
+                className="min-h-[40px] px-4 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-xs font-medium text-white cursor-pointer"
+              >
+                {t.tasks.confirmDelete}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

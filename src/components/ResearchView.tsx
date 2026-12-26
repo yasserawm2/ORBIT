@@ -314,21 +314,23 @@ export function ResearchView({
       {/* Header */}
       <div className="mb-6 flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#F4F7FC]">
+          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[var(--orbit-text)]">
             {t.research.title}
           </h1>
-          <p className="mt-1 text-sm text-[#8696B4]">{t.research.subtitle}</p>
+          <p className="mt-1 text-sm text-[var(--orbit-text-muted)]">{t.research.subtitle}</p>
         </div>
 
         <button
           type="button"
           onClick={() => setIsHistoryOpen(true)}
-          className="lg:hidden min-h-[42px] px-3.5 rounded-xl border border-[#94A3B8]/18 bg-[#0D1426] hover:bg-[#14203C] text-xs font-medium text-[#DCE4F4] inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+          className="lg:hidden min-h-[42px] px-3.5 rounded-xl orbit-btn-secondary text-xs font-medium inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer orbit-focus-ring"
           aria-label={t.research.recentBriefs}
         >
-          <History className="w-4 h-4 text-[#A78BFA]" />
+          <History className="w-4 h-4 text-[var(--orbit-accent-soft)]" />
           <span>{t.research.historyTitle}</span>
-          <span className="font-mono tabular-nums text-[#8696B4]">{briefs.length}</span>
+          <span className="font-mono tabular-nums text-[var(--orbit-text-muted)]">
+            {briefs.length}
+          </span>
         </button>
       </div>
 
@@ -342,20 +344,20 @@ export function ResearchView({
           className="flex flex-col sm:flex-row gap-2.5"
         >
           <div className="relative flex-1 min-w-0">
-            <Search className="w-4 h-4 text-[#7384A2] absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
+            <Search className="w-4 h-4 text-[var(--orbit-text-muted)] absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               enterKeyHint="search"
               placeholder={t.research.queryPlaceholder}
-              className="w-full min-h-[46px] rounded-xl bg-[#070B17] border border-[#94A3B8]/18 focus:border-[#6366F1]/70 focus:ring-2 focus:ring-[#6366F1]/20 ps-10 pe-4 text-sm sm:text-[15px] text-[#F4F7FC] placeholder:text-[#7E8FAD] focus:outline-none"
+              className="w-full min-h-[46px] rounded-xl orbit-input ps-10 pe-4 text-sm sm:text-[15px]"
             />
           </div>
           <button
             type="submit"
             disabled={isGenerating || !query.trim()}
-            className="min-h-[46px] px-5 rounded-xl bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] hover:from-[#4338CA] hover:to-[#6D28D9] disabled:opacity-45 text-white text-sm font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-all"
+            className="min-h-[46px] px-5 rounded-xl orbit-btn-primary disabled:opacity-45 text-sm font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer orbit-focus-ring"
           >
             {isGenerating ? (
               <>
@@ -369,16 +371,16 @@ export function ResearchView({
         </form>
 
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-[#070B17] border border-[#94A3B8]/12 overflow-x-auto max-w-full">
+          <div className="flex items-center gap-1 p-1 rounded-xl orbit-segmented overflow-x-auto max-w-full">
             {scopes.map((s) => (
               <button
                 key={s}
                 type="button"
                 onClick={() => setScope(s)}
-                className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer orbit-focus-ring ${
                   scope === s
-                    ? 'bg-[#1D2B4D] text-[#F4F7FC]'
-                    : 'text-[#8696B4] hover:text-[#CBD5E1]'
+                    ? 'bg-[var(--orbit-surface)] text-[var(--orbit-text)] shadow-[var(--orbit-shadow-sm)] border border-[var(--orbit-border)]'
+                    : 'text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] border border-transparent'
                 }`}
               >
                 {t.research.scopes[s]}
@@ -386,14 +388,14 @@ export function ResearchView({
             ))}
           </div>
 
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#070B17] border border-[#94A3B8]/12 self-start sm:self-auto shrink-0">
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl orbit-segmented self-start sm:self-auto shrink-0">
             <button
               type="button"
               onClick={() => setDepth('brief')}
-              className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer orbit-focus-ring ${
                 depth === 'brief'
-                  ? 'bg-[#1D2B4D] text-[#F4F7FC]'
-                  : 'text-[#8696B4] hover:text-[#CBD5E1]'
+                  ? 'bg-[var(--orbit-surface)] text-[var(--orbit-text)] shadow-[var(--orbit-shadow-sm)] border border-[var(--orbit-border)]'
+                  : 'text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] border border-transparent'
               }`}
             >
               {t.research.depthBrief}
@@ -401,10 +403,10 @@ export function ResearchView({
             <button
               type="button"
               onClick={() => setDepth('deep')}
-              className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer orbit-focus-ring ${
                 depth === 'deep'
-                  ? 'bg-[#1D2B4D] text-[#F4F7FC]'
-                  : 'text-[#8696B4] hover:text-[#CBD5E1]'
+                  ? 'bg-[var(--orbit-surface)] text-[var(--orbit-text)] shadow-[var(--orbit-shadow-sm)] border border-[var(--orbit-border)]'
+                  : 'text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] border border-transparent'
               }`}
             >
               {t.research.depthDeep}
@@ -419,7 +421,7 @@ export function ResearchView({
               type="button"
               onClick={() => handleRun(sample)}
               disabled={isGenerating}
-              className="min-h-[36px] text-xs text-[#9BAAC4] hover:text-[#F4F7FC] disabled:opacity-50 bg-[#121B33] hover:bg-[#192646] px-3 py-1.5 rounded-lg transition-colors cursor-pointer text-start"
+              className="min-h-[36px] text-xs text-[var(--orbit-text-secondary)] hover:text-[var(--orbit-text)] disabled:opacity-50 bg-[var(--orbit-elevated)] hover:bg-[var(--orbit-hover)] border border-[var(--orbit-border)] px-3 py-1.5 rounded-lg transition-colors cursor-pointer text-start"
             >
               {sample}
             </button>
@@ -429,9 +431,9 @@ export function ResearchView({
         {demoNotice && (
           <div
             role="status"
-            className="rounded-xl bg-[#1A1C33] border border-[#A78BFA]/30 px-4 py-3 text-sm text-[#E2DCF8] flex items-start gap-2.5"
+            className="rounded-xl bg-[var(--orbit-info-bg)] border border-[var(--orbit-info-border)] px-4 py-3 text-sm text-[var(--orbit-info-text)] flex items-start gap-2.5"
           >
-            <AlertCircle className="w-4 h-4 text-[#A78BFA] shrink-0 mt-0.5" />
+            <AlertCircle className="w-4 h-4 text-[var(--orbit-info-accent)] shrink-0 mt-0.5" />
             <span>{demoNotice}</span>
           </div>
         )}
@@ -439,15 +441,13 @@ export function ResearchView({
         {errorMessage && (
           <div
             role="alert"
-            className="rounded-xl bg-[#2A141D] border border-[#F87171]/35 px-4 py-3 text-sm text-[#FECACA] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+            className="rounded-xl bg-[var(--orbit-danger-bg)] border border-[var(--orbit-danger-border)] px-4 py-3 text-sm text-[var(--orbit-danger-text)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
           >
             <div className="flex items-start gap-2.5 min-w-0">
-              <AlertCircle className="w-4 h-4 text-[#FCA5A5] shrink-0 mt-0.5" />
+              <AlertCircle className="w-4 h-4 text-[var(--orbit-danger)] shrink-0 mt-0.5" />
               <div className="min-w-0 space-y-0.5">
-                <div className="font-medium text-[#FEE2E2]">{t.research.errorTitle}</div>
-                <div className="text-xs sm:text-sm text-[#FECACA]/90 leading-relaxed">
-                  {errorMessage}
-                </div>
+                <div className="font-medium text-[var(--orbit-text)]">{t.research.errorTitle}</div>
+                <div className="text-xs sm:text-sm leading-relaxed">{errorMessage}</div>
               </div>
             </div>
             {(lastFailedQuery || query.trim()) && (
@@ -455,7 +455,7 @@ export function ResearchView({
                 type="button"
                 onClick={() => handleRun(lastFailedQuery ?? query)}
                 disabled={isGenerating}
-                className="min-h-[38px] px-3.5 rounded-lg bg-[#3B1D29] hover:bg-[#4A2433] border border-[#F87171]/35 text-xs font-medium text-[#FEE2E2] inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer transition-colors disabled:opacity-50"
+                className="min-h-[38px] px-3.5 rounded-lg bg-[var(--orbit-surface)] hover:bg-[var(--orbit-hover)] border border-[var(--orbit-danger-border)] text-xs font-medium text-[var(--orbit-text)] inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer transition-colors disabled:opacity-50"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>{t.research.retryResearch}</span>
@@ -467,7 +467,6 @@ export function ResearchView({
 
       {/* Results Split Layout */}
       <div className="mt-6 sm:mt-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Desktop History Sidebar */}
         <aside className="hidden lg:block lg:col-span-4 lg:sticky lg:top-6 max-h-[calc(100vh-7rem)] overflow-hidden">
           <ResearchHistoryPanel
             t={t}
@@ -478,7 +477,6 @@ export function ResearchView({
           />
         </aside>
 
-        {/* Active Brief Reader */}
         <div className="lg:col-span-8 min-w-0">
           {isGenerating && pendingMeta ? (
             <div
@@ -487,39 +485,41 @@ export function ResearchView({
               className="p-5 sm:p-7 rounded-2xl orbit-surface space-y-5"
             >
               <div className="flex items-start gap-3">
-                <Loader2 className="w-5 h-5 text-[#A78BFA] animate-spin shrink-0 mt-0.5" />
+                <Loader2 className="w-5 h-5 text-[var(--orbit-accent-soft)] animate-spin shrink-0 mt-0.5" />
                 <div className="min-w-0 space-y-1">
-                  <div className="text-xs text-[#93C5FD]">
+                  <div className="text-xs text-[var(--orbit-accent-soft)]">
                     {pendingMeta.depth === 'deep' ? t.research.depthDeep : t.research.depthBrief} ·{' '}
                     {t.research.generating}
                   </div>
-                  <h2 className="font-display text-lg sm:text-xl font-semibold text-[#F4F7FC] leading-snug break-words">
+                  <h2 className="font-display text-lg sm:text-xl font-semibold text-[var(--orbit-text)] leading-snug break-words">
                     {pendingMeta.query}
                   </h2>
                 </div>
               </div>
-              <div className="space-y-3 animate-pulse">
-                <div className="h-3.5 rounded-md bg-[#1D2B4D]/80 w-11/12" />
-                <div className="h-3.5 rounded-md bg-[#1D2B4D]/70 w-full" />
-                <div className="h-3.5 rounded-md bg-[#1D2B4D]/60 w-4/5" />
+              <div className="space-y-3">
+                <div className="h-3.5 rounded-md orbit-skeleton w-11/12" />
+                <div className="h-3.5 rounded-md orbit-skeleton w-full" />
+                <div className="h-3.5 rounded-md orbit-skeleton w-4/5" />
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 animate-pulse">
-                <div className="h-20 rounded-xl bg-[#070B17] border border-[#94A3B8]/10" />
-                <div className="h-20 rounded-xl bg-[#070B17] border border-[#94A3B8]/10" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                <div className="h-24 rounded-xl orbit-skeleton border border-[var(--orbit-border)]" />
+                <div className="h-24 rounded-xl orbit-skeleton border border-[var(--orbit-border)]" />
               </div>
             </div>
           ) : !activeBrief ? (
-            <div className="p-6 sm:p-10 rounded-2xl orbit-surface text-start">
-              <h2 className="font-display text-xl font-semibold text-[#F4F7FC]">
+            <div className="p-6 sm:p-10 rounded-2xl orbit-surface text-start space-y-2">
+              <h2 className="font-display text-xl font-semibold text-[var(--orbit-text)]">
                 {t.research.emptyTitle}
               </h2>
-              <p className="mt-2 text-sm text-[#8696B4] max-w-md">{t.research.emptySub}</p>
+              <p className="text-sm text-[var(--orbit-text-muted)] max-w-md">
+                {t.research.emptySub}
+              </p>
             </div>
           ) : (
             <article className="p-4 sm:p-7 rounded-2xl orbit-surface space-y-6">
-              <header className="pb-5 border-b border-[#94A3B8]/12 space-y-4">
+              <header className="pb-5 border-b border-[var(--orbit-border)] space-y-4">
                 <div>
-                  <div className="text-xs text-[#8696B4] flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                  <div className="text-xs text-[var(--orbit-text-muted)] flex flex-wrap items-center gap-x-1.5 gap-y-1">
                     <span>{t.research.scopes[activeBrief.scope]}</span>
                     <span aria-hidden="true">·</span>
                     <span>
@@ -532,40 +532,42 @@ export function ResearchView({
                     {activeBrief.source === 'demo' ? (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="text-[#C4B5FD]">{t.research.demoBadge}</span>
+                        <span className="text-[var(--orbit-accent-soft)]">
+                          {t.research.demoBadge}
+                        </span>
                       </>
                     ) : activeBrief.source === 'gemini' ? (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="text-[#93C5FD]">{t.research.liveBadge}</span>
+                        <span className="text-[var(--orbit-accent-soft)]">
+                          {t.research.liveBadge}
+                        </span>
                       </>
                     ) : null}
                   </div>
-                  <h2 className="mt-2 font-display text-xl sm:text-2xl font-semibold text-[#F4F7FC] leading-snug">
+                  <h2 className="mt-2 font-display text-xl sm:text-2xl font-semibold text-[var(--orbit-text)] leading-snug">
                     {activeBrief.query}
                   </h2>
                 </div>
 
-                {/* Persistent Demo Mode Disclosure for Saved Simulated Briefs */}
                 {activeBrief.source === 'demo' && !demoNotice && (
                   <div
                     role="status"
-                    className="rounded-xl bg-[#1A1C33] border border-[#A78BFA]/28 px-3.5 py-2.5 text-xs sm:text-sm text-[#E2DCF8] flex items-start gap-2.5"
+                    className="rounded-xl bg-[var(--orbit-info-bg)] border border-[var(--orbit-info-border)] px-3.5 py-2.5 text-xs sm:text-sm text-[var(--orbit-info-text)] flex items-start gap-2.5"
                   >
-                    <AlertCircle className="w-4 h-4 text-[#A78BFA] shrink-0 mt-0.5" />
+                    <AlertCircle className="w-4 h-4 text-[var(--orbit-info-accent)] shrink-0 mt-0.5" />
                     <span>{t.research.demoBriefNotice}</span>
                   </div>
                 )}
 
-                {/* Actions */}
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={() => onToggleSaveBrief(activeBrief.id)}
-                    className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer orbit-focus-ring ${
                       activeBrief.saved
-                        ? 'bg-[#1D2B4D] border-[#6366F1]/50 text-[#C4B5FD]'
-                        : 'bg-[#070B17] border-[#94A3B8]/18 text-[#DCE4F4] hover:bg-[#121B33]'
+                        ? 'bg-[var(--orbit-accent-tint)] border-[var(--orbit-accent)] text-[var(--orbit-accent-soft)]'
+                        : 'orbit-btn-secondary'
                     }`}
                   >
                     <Bookmark className="w-3.5 h-3.5" />
@@ -575,7 +577,7 @@ export function ResearchView({
                   <button
                     type="button"
                     onClick={() => handleExportMarkdown(activeBrief)}
-                    className="min-h-[40px] px-3.5 rounded-xl border border-[#94A3B8]/18 bg-[#070B17] hover:bg-[#121B33] text-xs font-medium text-[#DCE4F4] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                    className="min-h-[40px] px-3.5 rounded-xl orbit-btn-secondary text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer orbit-focus-ring"
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>{t.research.exportMarkdown}</span>
@@ -587,10 +589,10 @@ export function ResearchView({
                       onSendFindingsToTasks(activeBrief.findings.slice(0, 3), activeBrief.query);
                       setTasksSentId(activeBrief.id);
                     }}
-                    className="min-h-[40px] px-3.5 rounded-xl border border-[#94A3B8]/18 bg-[#070B17] hover:bg-[#121B33] text-xs font-medium text-[#DCE4F4] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                    className="min-h-[40px] px-3.5 rounded-xl orbit-btn-secondary text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer orbit-focus-ring"
                   >
                     {tasksSentId === activeBrief.id ? (
-                      <Check className="w-3.5 h-3.5 text-[#60A5FA]" />
+                      <Check className="w-3.5 h-3.5 text-[var(--orbit-accent-soft)]" />
                     ) : (
                       <CheckSquare className="w-3.5 h-3.5" />
                     )}
@@ -600,18 +602,18 @@ export function ResearchView({
                   <button
                     type="button"
                     onClick={() => onDiscussInChat(activeBrief.query)}
-                    className="min-h-[40px] px-3.5 rounded-xl border border-[#94A3B8]/18 bg-[#070B17] hover:bg-[#121B33] text-xs font-medium text-[#93C5FD] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                    className="min-h-[40px] px-3.5 rounded-xl orbit-btn-secondary text-xs font-medium text-[var(--orbit-accent-soft)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer orbit-focus-ring"
                   >
                     <MessageSquare className="w-3.5 h-3.5" />
                     <span>{t.research.askAssistant}</span>
                   </button>
                 </div>
 
-                {/* 4-Section Filter Tabs */}
+                {/* Section Tabs */}
                 <div
                   role="tablist"
                   aria-label={t.research.title}
-                  className="flex items-center gap-1 p-1 rounded-xl bg-[#070B17] border border-[#94A3B8]/12 overflow-x-auto max-w-full"
+                  className="flex items-center gap-1 p-1 rounded-xl orbit-segmented overflow-x-auto max-w-full"
                 >
                   {sectionTabs.map((tab) => {
                     const selected = activeSection === tab.id;
@@ -622,10 +624,10 @@ export function ResearchView({
                         role="tab"
                         aria-selected={selected}
                         onClick={() => setActiveSection(tab.id)}
-                        className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                        className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer orbit-focus-ring ${
                           selected
-                            ? 'bg-[#1D2B4D] text-[#F4F7FC]'
-                            : 'text-[#8696B4] hover:text-[#CBD5E1]'
+                            ? 'bg-[var(--orbit-surface)] text-[var(--orbit-text)] shadow-[var(--orbit-shadow-sm)] border border-[var(--orbit-border)]'
+                            : 'text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] border border-transparent'
                         }`}
                       >
                         {tab.label}
@@ -640,11 +642,11 @@ export function ResearchView({
                 <section aria-labelledby="section-overview">
                   <h3
                     id="section-overview"
-                    className="text-sm font-semibold text-[#F4F7FC] mb-2"
+                    className="text-sm font-semibold text-[var(--orbit-text)] mb-2"
                   >
                     {t.research.executiveSummary}
                   </h3>
-                  <p className="text-[15px] leading-[1.75] text-[#C6D1E6]">
+                  <p className="text-[15px] leading-[1.75] text-[var(--orbit-text-secondary)]">
                     {activeBrief.summary}
                   </p>
                 </section>
@@ -655,15 +657,15 @@ export function ResearchView({
                 <section aria-labelledby="section-findings">
                   <h3
                     id="section-findings"
-                    className="text-sm font-semibold text-[#F4F7FC] mb-3"
+                    className="text-sm font-semibold text-[var(--orbit-text)] mb-3"
                   >
                     {t.research.keyFindings}
                   </h3>
-                  <ul className="space-y-2.5 ps-5 list-disc marker:text-[#60A5FA]">
+                  <ul className="space-y-2.5 ps-5 list-disc marker:text-[var(--orbit-accent-soft)]">
                     {activeBrief.findings.map((finding, idx) => (
                       <li
                         key={idx}
-                        className="text-sm sm:text-[15px] leading-[1.65] text-[#DCE4F4]"
+                        className="text-sm sm:text-[15px] leading-[1.65] text-[var(--orbit-text-secondary)]"
                       >
                         {finding}
                       </li>
@@ -678,12 +680,12 @@ export function ResearchView({
                   <div>
                     <h3
                       id="section-analysis"
-                      className="text-sm font-semibold text-[#F4F7FC] mb-2"
+                      className="text-sm font-semibold text-[var(--orbit-text)] mb-2"
                     >
                       {t.research.analysisTitle}
                     </h3>
                     {activeBrief.analysis?.trim() && (
-                      <p className="text-[15px] leading-[1.75] text-[#C6D1E6]">
+                      <p className="text-[15px] leading-[1.75] text-[var(--orbit-text-secondary)]">
                         {activeBrief.analysis}
                       </p>
                     )}
@@ -691,39 +693,54 @@ export function ResearchView({
 
                   {activeBrief.comparison.length > 0 && (
                     <div>
-                      <h4 className="text-xs font-medium text-[#8696B4] mb-3">
+                      <h4 className="text-xs font-medium text-[var(--orbit-text-muted)] mb-3">
                         {t.research.comparisonTitle}
                       </h4>
 
-                      {/* Mobile stacked cards (prevents horizontal overflow) */}
+                      {/* Mobile stacked cards */}
                       <div className="sm:hidden space-y-3">
                         {activeBrief.comparison.map((row, idx) => (
                           <div
                             key={idx}
-                            className="p-4 rounded-xl bg-[#070B17] border border-[#94A3B8]/14 space-y-2.5"
+                            className="p-4 rounded-xl bg-[var(--orbit-bg)] border border-[var(--orbit-border)] space-y-2.5"
                           >
                             <div
                               dir="auto"
-                              className="text-sm font-semibold text-[#F4F7FC] leading-[1.6]"
+                              className="text-sm font-semibold text-[var(--orbit-text)] leading-[1.6]"
                             >
                               {row.dimension}
                             </div>
                             <div className="grid grid-cols-1 gap-2.5 text-xs leading-[1.65]">
                               <div className="flex flex-col gap-0.5">
-                                <span className="text-[#8696B4]">{t.research.colPrimary}</span>
-                                <span dir="auto" className="text-[#BFDBFE] break-words">
+                                <span className="text-[var(--orbit-text-muted)]">
+                                  {t.research.colPrimary}
+                                </span>
+                                <span
+                                  dir="auto"
+                                  className="text-[var(--orbit-accent-soft)] break-words"
+                                >
                                   {row.primaryOption}
                                 </span>
                               </div>
                               <div className="flex flex-col gap-0.5">
-                                <span className="text-[#8696B4]">{t.research.colAlternative}</span>
-                                <span dir="auto" className="text-[#9BAAC4] break-words">
+                                <span className="text-[var(--orbit-text-muted)]">
+                                  {t.research.colAlternative}
+                                </span>
+                                <span
+                                  dir="auto"
+                                  className="text-[var(--orbit-text-secondary)] break-words"
+                                >
                                   {row.alternativeOption}
                                 </span>
                               </div>
-                              <div className="flex flex-col gap-0.5 pt-2 border-t border-[#94A3B8]/10">
-                                <span className="text-[#8696B4]">{t.research.colNote}</span>
-                                <span dir="auto" className="text-[#C6D1E6] break-words">
+                              <div className="flex flex-col gap-0.5 pt-2 border-t border-[var(--orbit-border)]">
+                                <span className="text-[var(--orbit-text-muted)]">
+                                  {t.research.colNote}
+                                </span>
+                                <span
+                                  dir="auto"
+                                  className="text-[var(--orbit-text-secondary)] break-words"
+                                >
                                   {row.note}
                                 </span>
                               </div>
@@ -732,14 +749,14 @@ export function ResearchView({
                         ))}
                       </div>
 
-                      {/* Tablet/Desktop structured table */}
-                      <div className="hidden sm:block overflow-x-auto rounded-xl border border-[#94A3B8]/14 bg-[#070B17]/70">
+                      {/* Desktop structured table */}
+                      <div className="hidden sm:block overflow-x-auto rounded-xl border border-[var(--orbit-border)] bg-[var(--orbit-bg)]">
                         <table
                           dir={isRtl ? 'rtl' : 'ltr'}
                           className="w-full min-w-[600px] text-start border-collapse"
                         >
                           <thead>
-                            <tr className="border-b border-[#94A3B8]/16 bg-[#0D1426]/80 text-xs text-[#9BAAC4]">
+                            <tr className="border-b border-[var(--orbit-border-strong)] bg-[var(--orbit-surface-subtle)] text-xs text-[var(--orbit-text-muted)]">
                               <th className="py-3 px-4 font-semibold text-start w-[20%] whitespace-nowrap">
                                 {t.research.colDimension}
                               </th>
@@ -754,33 +771,33 @@ export function ResearchView({
                               </th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-[#94A3B8]/10 text-sm leading-[1.7]">
+                          <tbody className="divide-y divide-[var(--orbit-border)] text-sm leading-[1.7]">
                             {activeBrief.comparison.map((row, idx) => (
                               <tr
                                 key={idx}
-                                className="hover:bg-[#101933]/45 transition-colors"
+                                className="hover:bg-[var(--orbit-hover)]/45 transition-colors"
                               >
                                 <td
                                   dir="auto"
-                                  className="py-3.5 px-4 font-medium text-[#F4F7FC] align-top text-start break-words"
+                                  className="py-3.5 px-4 font-medium text-[var(--orbit-text)] align-top text-start break-words"
                                 >
                                   {row.dimension}
                                 </td>
                                 <td
                                   dir="auto"
-                                  className="py-3.5 px-4 text-[#BFDBFE] align-top text-start break-words"
+                                  className="py-3.5 px-4 text-[var(--orbit-accent-soft)] align-top text-start break-words"
                                 >
                                   {row.primaryOption}
                                 </td>
                                 <td
                                   dir="auto"
-                                  className="py-3.5 px-4 text-[#9BAAC4] align-top text-start break-words"
+                                  className="py-3.5 px-4 text-[var(--orbit-text-secondary)] align-top text-start break-words"
                                 >
                                   {row.alternativeOption}
                                 </td>
                                 <td
                                   dir="auto"
-                                  className="py-3.5 px-4 text-[#C6D1E6] align-top text-start break-words"
+                                  className="py-3.5 px-4 text-[var(--orbit-text-secondary)] align-top text-start break-words"
                                 >
                                   {row.note}
                                 </td>
@@ -799,37 +816,35 @@ export function ResearchView({
                 <section
                   aria-labelledby="section-sources"
                   className={
-                    activeSection === 'all' ? 'pt-5 border-t border-[#94A3B8]/12' : ''
+                    activeSection === 'all' ? 'pt-5 border-t border-[var(--orbit-border)]' : ''
                   }
                 >
                   <h3
                     id="section-sources"
-                    className="text-sm font-semibold text-[#F4F7FC] mb-3"
+                    className="text-sm font-semibold text-[var(--orbit-text)] mb-3"
                   >
                     {t.research.sourcesTitle}
                   </h3>
                   {activeBrief.insufficientSourcesNotice && activeBrief.sources.length > 0 && (
                     <div
                       role="status"
-                      className="mb-3 rounded-xl bg-[#1A1C33] border border-[#A78BFA]/28 px-4 py-3 text-xs sm:text-sm text-[#E2DCF8] leading-[1.65] flex items-start gap-2.5"
+                      className="mb-3 rounded-xl bg-[var(--orbit-info-bg)] border border-[var(--orbit-info-border)] px-4 py-3 text-xs sm:text-sm text-[var(--orbit-info-text)] leading-[1.65] flex items-start gap-2.5"
                     >
-                      <AlertCircle className="w-4 h-4 text-[#A78BFA] shrink-0 mt-0.5" />
+                      <AlertCircle className="w-4 h-4 text-[var(--orbit-info-accent)] shrink-0 mt-0.5" />
                       <div>
-                        <div className="font-medium text-[#EDE9FE]">
+                        <div className="font-medium text-[var(--orbit-text)]">
                           {t.research.insufficientSourcesTitle}
                         </div>
-                        <p className="mt-0.5 text-[#DDD6FE]/90">
-                          {activeBrief.insufficientSourcesNotice}
-                        </p>
+                        <p className="mt-0.5">{activeBrief.insufficientSourcesNotice}</p>
                       </div>
                     </div>
                   )}
                   {activeBrief.sources.length === 0 ? (
                     <div
                       role="status"
-                      className="rounded-xl bg-[#070B17] border border-[#94A3B8]/16 px-4 py-4 text-sm text-[#9BAAC4] leading-[1.65] flex items-start gap-2.5"
+                      className="rounded-xl bg-[var(--orbit-bg)] border border-[var(--orbit-border)] px-4 py-4 text-sm text-[var(--orbit-text-muted)] leading-[1.65] flex items-start gap-2.5"
                     >
-                      <AlertCircle className="w-4 h-4 text-[#818CF8] shrink-0 mt-1" />
+                      <AlertCircle className="w-4 h-4 text-[var(--orbit-accent-soft)] shrink-0 mt-1" />
                       <span>
                         {activeBrief.insufficientSourcesNotice || t.research.noSourcesFound}
                       </span>
@@ -839,7 +854,9 @@ export function ResearchView({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         {activeBrief.sources.map((src, idx) => {
                           const doiHref = getSafeDoiUrl(src.doi, src.doiUrl);
-                          const originalHref = isSafeExternalUrl(src.originalUrl) ? src.originalUrl : null;
+                          const originalHref = isSafeExternalUrl(src.originalUrl)
+                            ? src.originalUrl
+                            : null;
                           const validUrl =
                             originalHref ?? (isSafeExternalUrl(src.url) ? src.url : doiHref);
                           const typeLabel = src.sourceType
@@ -849,12 +866,13 @@ export function ResearchView({
                             src.studyType && src.studyType !== 'unknown'
                               ? t.research.studyTypeLabels[src.studyType]
                               : null;
-                          const hasSeparateOriginal =
-                            Boolean(originalHref && doiHref && originalHref !== doiHref);
+                          const hasSeparateOriginal = Boolean(
+                            originalHref && doiHref && originalHref !== doiHref
+                          );
                           return (
                             <div
                               key={src.id}
-                              className="p-4 rounded-xl bg-[#070B17] border border-[#94A3B8]/12 space-y-2.5 flex flex-col justify-between"
+                              className="p-4 rounded-xl bg-[var(--orbit-bg)] border border-[var(--orbit-border)] space-y-2.5 flex flex-col justify-between"
                             >
                               <div className="space-y-1.5 min-w-0">
                                 {validUrl ? (
@@ -863,53 +881,38 @@ export function ResearchView({
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     dir="auto"
-                                    className="text-sm font-medium text-[#BFDBFE] hover:text-[#DBEAFE] leading-snug inline-flex items-start gap-1.5 group transition-colors break-words"
+                                    className="text-sm font-medium text-[var(--orbit-accent-soft)] hover:underline leading-snug inline-flex items-start gap-1.5 break-words"
                                   >
-                                    <span className="font-mono tabular-nums text-xs text-[#93C5FD]/80 shrink-0 mt-0.5">
+                                    <span className="font-mono tabular-nums text-xs opacity-80 shrink-0 mt-0.5">
                                       [{idx + 1}]
                                     </span>
-                                    <span className="group-hover:underline break-words">
-                                      {src.title}
-                                    </span>
-                                    <ExternalLink
-                                      className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#60A5FA]"
-                                      aria-hidden="true"
-                                    />
+                                    <span className="break-words">{src.title}</span>
+                                    <ExternalLink className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
                                   </a>
                                 ) : (
                                   <div
                                     dir="auto"
-                                    className="text-sm font-medium text-[#DCE4F4] leading-snug break-words"
+                                    className="text-sm font-medium text-[var(--orbit-text)] leading-snug break-words"
                                   >
-                                    <span className="font-mono tabular-nums text-xs text-[#8696B4] me-1.5">
+                                    <span className="font-mono tabular-nums text-xs text-[var(--orbit-text-muted)] me-1.5">
                                       [{idx + 1}]
                                     </span>
                                     {src.title}
                                   </div>
                                 )}
-                                <div className="text-xs text-[#8696B4] leading-relaxed">
+                                <div className="text-xs text-[var(--orbit-text-muted)] leading-relaxed">
                                   <span dir="auto">{src.publisher}</span> ·{' '}
                                   <span className="font-mono tabular-nums">{src.year}</span>
-                                  {typeLabel && (
-                                    <>
-                                      {' · '}
-                                      <span>{typeLabel}</span>
-                                    </>
-                                  )}
-                                  {studyLabel && (
-                                    <>
-                                      {' · '}
-                                      <span>{studyLabel}</span>
-                                    </>
-                                  )}
+                                  {typeLabel && <> · {typeLabel}</>}
+                                  {studyLabel && <> · {studyLabel}</>}
                                   {src.evidenceTier && (
                                     <>
                                       {' · '}
                                       <span
                                         className={
                                           src.evidenceTier === 'direct'
-                                            ? 'text-[#93C5FD]'
-                                            : 'text-[#9BAAC4]'
+                                            ? 'text-[var(--orbit-accent-soft)]'
+                                            : 'text-[var(--orbit-text-secondary)]'
                                         }
                                       >
                                         {t.research.evidenceTierLabels[src.evidenceTier]}
@@ -917,22 +920,20 @@ export function ResearchView({
                                     </>
                                   )}
                                   {src.recency && src.recency !== 'recent' && (
-                                    <>
-                                      {' · '}
-                                      <span className="text-[#9BAAC4]">
-                                        {t.research.recencyLabels[src.recency]}
-                                      </span>
-                                    </>
+                                    <> · {t.research.recencyLabels[src.recency]}</>
                                   )}
                                 </div>
                                 {src.authors && src.authors.length > 0 && (
-                                  <div dir="auto" className="text-xs text-[#9BAAC4] leading-relaxed">
+                                  <div
+                                    dir="auto"
+                                    className="text-xs text-[var(--orbit-text-secondary)] leading-relaxed"
+                                  >
                                     {src.authors.join(', ')}
                                   </div>
                                 )}
                                 {(src.doiVerification === 'metadata_mismatch' ||
                                   src.doiVerification === 'not_found') && (
-                                  <div className="text-[11px] text-[#FCA5A5]/90 leading-relaxed">
+                                  <div className="text-[11px] text-[var(--orbit-danger)] leading-relaxed">
                                     {t.research.doiMismatchLabel}
                                     {src.doiMismatchFields && src.doiMismatchFields.length > 0
                                       ? `: ${src.doiMismatchFields
@@ -942,7 +943,7 @@ export function ResearchView({
                                   </div>
                                 )}
                                 {src.uncertainFields && src.uncertainFields.length > 0 && (
-                                  <div className="text-[11px] text-[#C4B5FD]/90 leading-relaxed">
+                                  <div className="text-[11px] text-[var(--orbit-warning-accent)] leading-relaxed">
                                     {t.research.uncertainMetadataLabel}:{' '}
                                     {src.uncertainFields
                                       .map((f) => t.research.metadataFieldLabels[f])
@@ -950,7 +951,7 @@ export function ResearchView({
                                   </div>
                                 )}
                                 {src.missingFields && src.missingFields.length > 0 && (
-                                  <div className="text-[11px] text-[#9BAAC4]/85 leading-relaxed">
+                                  <div className="text-[11px] text-[var(--orbit-text-muted)] leading-relaxed">
                                     {t.research.missingMetadataLabel}:{' '}
                                     {src.missingFields
                                       .map((f) => t.research.metadataFieldLabels[f])
@@ -960,7 +961,7 @@ export function ResearchView({
                                 {src.relevance && (
                                   <p
                                     dir="auto"
-                                    className="text-xs leading-[1.65] text-[#9BAAC4]"
+                                    className="text-xs leading-[1.65] text-[var(--orbit-text-muted)]"
                                   >
                                     {src.relevance}
                                   </p>
@@ -973,9 +974,9 @@ export function ResearchView({
                                       href={doiHref}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      className="text-[11px] font-medium text-[#93C5FD] hover:text-[#BFDBFE] inline-flex items-center gap-1.5 transition-colors max-w-full"
+                                      className="text-[11px] font-medium text-[var(--orbit-accent-soft)] hover:underline inline-flex items-center gap-1.5 max-w-full"
                                     >
-                                      <span dir="ltr" className="truncate font-mono text-[#7BA4DB]">
+                                      <span dir="ltr" className="truncate font-mono">
                                         DOI: {src.doi}
                                       </span>
                                       <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -985,9 +986,9 @@ export function ResearchView({
                                       href={validUrl}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      className="text-[11px] font-medium text-[#93C5FD] hover:text-[#BFDBFE] inline-flex items-center gap-1.5 transition-colors max-w-full"
+                                      className="text-[11px] font-medium text-[var(--orbit-accent-soft)] hover:underline inline-flex items-center gap-1.5 max-w-full"
                                     >
-                                      <span dir="ltr" className="truncate font-mono text-[#7BA4DB]">
+                                      <span dir="ltr" className="truncate font-mono">
                                         {formatDisplayUrl(validUrl)}
                                       </span>
                                       <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -998,7 +999,7 @@ export function ResearchView({
                                       href={originalHref}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      className="text-[11px] font-medium text-[#93C5FD] hover:text-[#BFDBFE] inline-flex items-center gap-1 transition-colors"
+                                      className="text-[11px] font-medium text-[var(--orbit-accent-soft)] hover:underline inline-flex items-center gap-1"
                                     >
                                       <span>{t.research.originalLinkLabel}</span>
                                       <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -1011,7 +1012,7 @@ export function ResearchView({
                         })}
                       </div>
                       {activeBrief.sources.some((s) => isSafeExternalUrl(s.url)) && (
-                        <p className="mt-3 text-xs text-[#7E8FAD]">
+                        <p className="mt-3 text-xs text-[var(--orbit-text-muted)]">
                           {t.research.verifiedSourcesNote}
                         </p>
                       )}
@@ -1020,10 +1021,10 @@ export function ResearchView({
                   {activeBrief.sourceDiagnostics && (
                     <div
                       dir="auto"
-                      className="mt-3 rounded-lg bg-[#070B17]/60 border border-[#94A3B8]/10 px-3.5 py-2.5 text-[11px] text-[#8696B4] leading-[1.6] space-y-1"
+                      className="mt-3 rounded-lg bg-[var(--orbit-surface-subtle)] border border-[var(--orbit-border)] px-3.5 py-2.5 text-[11px] text-[var(--orbit-text-muted)] leading-[1.6] space-y-1"
                     >
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                        <span className="font-medium text-[#9BAAC4]">
+                        <span className="font-medium text-[var(--orbit-text-secondary)]">
                           {t.research.diagnostics.title}:
                         </span>
                         {typeof activeBrief.sourceDiagnostics.discoveredTotal === 'number' && (
@@ -1078,7 +1079,7 @@ export function ResearchView({
                       {activeBrief.sourceDiagnostics.providers.some(
                         (p) => p.status === 'rate_limited'
                       ) && (
-                        <div className="text-[#A78BFA]/85">
+                        <div className="text-[var(--orbit-warning-accent)]">
                           {activeBrief.sourceDiagnostics.providers
                             .filter((p) => p.status === 'rate_limited')
                             .map((p) => `${p.name} (${t.research.diagnostics.rateLimited})`)
@@ -1092,8 +1093,8 @@ export function ResearchView({
 
               {/* Follow-Up Questions */}
               {activeSection === 'all' && activeBrief.followUps.length > 0 && (
-                <section className="pt-5 border-t border-[#94A3B8]/12">
-                  <h3 className="text-sm font-semibold text-[#F4F7FC] mb-3">
+                <section className="pt-5 border-t border-[var(--orbit-border)]">
+                  <h3 className="text-sm font-semibold text-[var(--orbit-text)] mb-3">
                     {t.research.followUpsTitle}
                   </h3>
                   <div className="space-y-2">
@@ -1103,11 +1104,11 @@ export function ResearchView({
                         type="button"
                         onClick={() => handleRun(fq)}
                         disabled={isGenerating}
-                        className="w-full min-h-[44px] text-start py-2.5 px-3.5 rounded-xl bg-[#070B17] hover:bg-[#121B33] disabled:opacity-50 border border-[#94A3B8]/12 text-sm text-[#DCE4F4] flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                        className="w-full min-h-[44px] text-start py-2.5 px-3.5 rounded-xl bg-[var(--orbit-bg)] hover:bg-[var(--orbit-hover)] disabled:opacity-50 border border-[var(--orbit-border)] text-sm text-[var(--orbit-text)] flex items-center justify-between gap-3 transition-colors cursor-pointer"
                       >
                         <span>{fq}</span>
                         <ArrowRight
-                          className={`w-4 h-4 text-[#8696B4] shrink-0 ${
+                          className={`w-4 h-4 text-[var(--orbit-text-muted)] shrink-0 ${
                             isRtl ? 'scale-x-[-1]' : ''
                           }`}
                         />
@@ -1131,12 +1132,12 @@ export function ResearchView({
         >
           <button
             type="button"
-            className="absolute inset-0 bg-[#02050D]/75 backdrop-blur-xs cursor-pointer"
+            className="absolute inset-0 bg-[var(--orbit-scrim)] backdrop-blur-xs cursor-pointer"
             onClick={() => setIsHistoryOpen(false)}
             aria-label={t.common.close}
           />
-          <div className="relative z-10 max-h-[82dvh] h-[72dvh] rounded-t-3xl bg-[#0A1020] border-t border-[#94A3B8]/18 px-4 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] flex flex-col">
-            <div className="w-10 h-1 rounded-full bg-[#94A3B8]/30 mx-auto mb-3 shrink-0" />
+          <div className="relative z-10 max-h-[82dvh] h-[72dvh] rounded-t-3xl bg-[var(--orbit-surface)] border-t border-[var(--orbit-border-strong)] px-4 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] flex flex-col">
+            <div className="w-10 h-1 rounded-full bg-[var(--orbit-border-strong)] mx-auto mb-3 shrink-0" />
             <div className="flex-1 min-h-0">
               <ResearchHistoryPanel
                 t={t}

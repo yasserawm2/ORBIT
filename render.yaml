@@ -24,3 +24,18 @@ services:
         sync: false
       - key: GEMINI_FALLBACK_MODEL
         sync: false
+      - key: CLOUD_SYNC_ENABLED
+        value: "false"
+      - key: AUTH_ENABLED
+        value: "true"
+      - key: VITE_FIREBASE_API_KEY
+        sync: false
+      - key: VITE_FIREBASE_AUTH_DOMAIN
+        sync: false
+      - key: VITE_FIREBASE_PROJECT_ID
+        sync: false
+      - key: VITE_FIREBASE_APP_ID
+        sync: false
+      - key: VITE_FIREBASE_MESSAGING_SENDER_ID
+        sync: false
+
