@@ -2,7 +2,7 @@ rules_version = '2';
 
 // ORBIT Cloud Firestore Security Rules
 // Project: orbit-a9652 | Database: (default) | Edition: Standard | Region: nam5
-// Auth Provider: Email/Password only | File Analysis: 100% local-only (blocked here)
+// Auth Providers: Email/Password and Google OAuth (basic identity only) | File Analysis: 100% local-only (blocked here)
 //
 // IMPORTANT: DO NOT DEPLOY AUTOMATICALLY. Review, test in the Firebase Rules Playground
 // or local Emulator Suite, then publish manually in Firebase Console.

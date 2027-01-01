@@ -35,6 +35,9 @@ html[data-appearance="dark"] {
   --orbit-success-text: #BBF7D0;
   --orbit-success-border: rgba(74, 222, 128, 0.32);
   --orbit-danger: #F87171;
+  --orbit-danger-solid: #DC2626;
+  --orbit-danger-solid-hover: #B91C1C;
+  --orbit-danger-fg: #FFFFFF;
   --orbit-danger-bg: rgba(220, 38, 38, 0.14);
   --orbit-danger-text: #FECACA;
   --orbit-danger-border: rgba(248, 113, 113, 0.35);
@@ -144,27 +147,28 @@ html[data-theme="violet"][data-appearance="dark"] {
   --orbit-accent-ring: rgba(181, 156, 242, 0.55);
 }
 
+/* Royal Gold (persisted under ID 'silver' for backwards compatibility) */
 html[data-theme="silver"][data-appearance="dark"] {
-  --orbit-bg: #0C0F14;
-  --orbit-sidebar: #10141B;
-  --orbit-surface: #151A23;
-  --orbit-surface-subtle: #11161E;
-  --orbit-surface-alpha: rgba(21, 26, 35, 0.94);
-  --orbit-elevated: #1C232F;
-  --orbit-elevated-alpha: rgba(28, 35, 47, 0.96);
-  --orbit-hover: #252E3D;
-  --orbit-glass: rgba(12, 15, 20, 0.9);
-  --orbit-border: rgba(174, 184, 199, 0.16);
-  --orbit-border-strong: rgba(174, 184, 199, 0.3);
-  --orbit-text: #F3F6FA;
-  --orbit-text-secondary: #C8D0DC;
-  --orbit-text-muted: #94A0B2;
-  --orbit-accent: #AEB8C7;
-  --orbit-accent-strong: #C4CCD8;
-  --orbit-accent-soft: #D3DAE5;
+  --orbit-bg: #0D0A06;
+  --orbit-sidebar: #120E08;
+  --orbit-surface: #1A140B;
+  --orbit-surface-subtle: #140F09;
+  --orbit-surface-alpha: rgba(26, 20, 11, 0.94);
+  --orbit-elevated: #241B0E;
+  --orbit-elevated-alpha: rgba(36, 27, 14, 0.96);
+  --orbit-hover: #2F2313;
+  --orbit-glass: rgba(13, 10, 6, 0.9);
+  --orbit-border: rgba(232, 198, 117, 0.16);
+  --orbit-border-strong: rgba(232, 198, 117, 0.32);
+  --orbit-text: #FAF6EE;
+  --orbit-text-secondary: #DED2BC;
+  --orbit-text-muted: #AC9E84;
+  --orbit-accent: #B58A32;
+  --orbit-accent-strong: #C99D40;
+  --orbit-accent-soft: #E8C675;
   --orbit-accent-fg: #090D16;
-  --orbit-accent-tint: rgba(174, 184, 199, 0.18);
-  --orbit-accent-ring: rgba(174, 184, 199, 0.6);
+  --orbit-accent-tint: rgba(181, 138, 50, 0.2);
+  --orbit-accent-ring: rgba(232, 198, 117, 0.58);
 }
 
 /* Light appearance base (Ocean Blue default) */
@@ -196,6 +200,9 @@ html[data-theme="ocean-blue"][data-appearance="light"] {
   --orbit-success-text: #14532D;
   --orbit-success-border: rgba(21, 128, 61, 0.28);
   --orbit-danger: #B91C1C;
+  --orbit-danger-solid: #B91C1C;
+  --orbit-danger-solid-hover: #991B1B;
+  --orbit-danger-fg: #FFFFFF;
   --orbit-danger-bg: rgba(220, 38, 38, 0.08);
   --orbit-danger-text: #7F1D1D;
   --orbit-danger-border: rgba(185, 28, 28, 0.28);
@@ -304,27 +311,28 @@ html[data-theme="violet"][data-appearance="light"] {
   --orbit-accent-ring: rgba(121, 85, 201, 0.42);
 }
 
+/* Royal Gold Light (persisted under ID 'silver' for backwards compatibility) */
 html[data-theme="silver"][data-appearance="light"] {
-  --orbit-bg: #F4F6F9;
+  --orbit-bg: #FAF7F0;
   --orbit-sidebar: #FFFFFF;
   --orbit-surface: #FFFFFF;
-  --orbit-surface-subtle: #EEF1F6;
+  --orbit-surface-subtle: #F4EFE3;
   --orbit-surface-alpha: rgba(255, 255, 255, 0.96);
-  --orbit-elevated: #EAEEF4;
-  --orbit-elevated-alpha: rgba(234, 238, 244, 0.98);
-  --orbit-hover: #DFE5EE;
+  --orbit-elevated: #EFE8D7;
+  --orbit-elevated-alpha: rgba(239, 232, 215, 0.98);
+  --orbit-hover: #E7DEC9;
   --orbit-glass: rgba(255, 255, 255, 0.92);
-  --orbit-border: rgba(71, 85, 105, 0.13);
-  --orbit-border-strong: rgba(71, 85, 105, 0.25);
-  --orbit-text: #0F172A;
-  --orbit-text-secondary: #334155;
-  --orbit-text-muted: #58667B;
-  --orbit-accent: #475569;
-  --orbit-accent-strong: #334155;
-  --orbit-accent-soft: #334155;
-  --orbit-accent-fg: #FFFFFF;
-  --orbit-accent-tint: rgba(71, 85, 105, 0.1);
-  --orbit-accent-ring: rgba(71, 85, 105, 0.42);
+  --orbit-border: rgba(138, 102, 27, 0.14);
+  --orbit-border-strong: rgba(138, 102, 27, 0.28);
+  --orbit-text: #1A140B;
+  --orbit-text-secondary: #463A24;
+  --orbit-text-muted: #6C5D40;
+  --orbit-accent: #B58A32;
+  --orbit-accent-strong: #9C7525;
+  --orbit-accent-soft: #7A5810;
+  --orbit-accent-fg: #090D16;
+  --orbit-accent-tint: rgba(181, 138, 50, 0.13);
+  --orbit-accent-ring: rgba(181, 138, 50, 0.48);
 }
 
 @theme {
@@ -340,7 +348,7 @@ html[data-theme="silver"][data-appearance="light"] {
   --color-orbit-text-secondary: var(--orbit-text-secondary);
   --color-orbit-text-muted: var(--orbit-text-muted);
 
-  --font-display: "Inter", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  --font-display: "Plus Jakarta Sans", "IBM Plex Sans Arabic", system-ui, sans-serif;
   --font-sans: "Inter", "IBM Plex Sans Arabic", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
@@ -427,6 +435,446 @@ html[data-theme="silver"][data-appearance="light"] {
     var(--orbit-surface-subtle);
 }
 
+.orbit-studio-hero {
+  position: relative;
+  background:
+    radial-gradient(ellipse 68% 72% at 12% -10%, var(--orbit-accent-tint), transparent 66%),
+    radial-gradient(ellipse 46% 52% at 92% 18%, var(--orbit-accent-tint), transparent 72%),
+    var(--orbit-surface-subtle);
+}
+
+.orbit-studio-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, var(--orbit-border) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--orbit-border) 1px, transparent 1px);
+  background-size: 40px 40px;
+  opacity: 0.42;
+  mask-image: radial-gradient(ellipse 80% 78% at 50% 18%, black 18%, transparent 82%);
+  -webkit-mask-image: radial-gradient(ellipse 80% 78% at 50% 18%, black 18%, transparent 82%);
+}
+
+.orbit-section-band {
+  background:
+    radial-gradient(ellipse 55% 110% at 8% -20%, var(--orbit-accent-tint), transparent 70%),
+    var(--orbit-surface-subtle);
+  border-bottom: 1px solid var(--orbit-border);
+}
+
+.orbit-accent-surface {
+  background:
+    linear-gradient(145deg, var(--orbit-accent-tint) 0%, transparent 62%),
+    var(--orbit-surface);
+  border: 1px solid var(--orbit-border-strong);
+  box-shadow: var(--orbit-shadow-sm);
+}
+
+.orbit-composer {
+  background-color: var(--orbit-surface);
+  border: 1px solid var(--orbit-border-strong);
+  box-shadow: var(--orbit-shadow-md);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.orbit-composer:focus-within {
+  border-color: var(--orbit-accent);
+  box-shadow: 0 0 0 3px var(--orbit-accent-tint), var(--orbit-shadow-md);
+}
+
+.orbit-card-interactive {
+  background-color: var(--orbit-surface);
+  border: 1px solid var(--orbit-border);
+  box-shadow: var(--orbit-shadow-sm);
+  transition: border-color 160ms ease, background-color 160ms ease, transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.orbit-card-interactive:hover {
+  border-color: var(--orbit-border-strong);
+  background-color: var(--orbit-elevated);
+  transform: translateY(-1px);
+}
+
+.orbit-card-interactive:active {
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orbit-card-interactive:hover,
+  .orbit-card-interactive:active {
+    transform: none;
+  }
+}
+
+/* Complete Homepage Visual Rebuild — Centered Command Stage & Asymmetric Bento */
+.orbit-command-stage {
+  position: relative;
+  overflow-x: clip;
+  background:
+    radial-gradient(ellipse 64% 58% at 50% -12%, var(--orbit-accent-tint), transparent 70%),
+    radial-gradient(ellipse 40% 34% at 84% 26%, color-mix(in srgb, var(--orbit-accent) 9%, transparent), transparent 75%),
+    radial-gradient(ellipse 38% 34% at 16% 32%, color-mix(in srgb, var(--orbit-accent) 7%, transparent), transparent 75%),
+    var(--orbit-bg);
+}
+
+.orbit-command-stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: radial-gradient(var(--orbit-border-strong) 1px, transparent 1px);
+  background-size: 28px 28px;
+  opacity: 0.34;
+  mask-image: radial-gradient(ellipse 72% 62% at 50% 24%, black 10%, transparent 82%);
+  -webkit-mask-image: radial-gradient(ellipse 72% 62% at 50% 24%, black 10%, transparent 82%);
+}
+
+.orbit-spotlight-halo {
+  position: absolute;
+  inset: -28px -32px;
+  pointer-events: none;
+  border-radius: 36px;
+  background: radial-gradient(
+    ellipse 72% 68% at 50% 50%,
+    color-mix(in srgb, var(--orbit-accent) 18%, transparent),
+    transparent 74%
+  );
+  opacity: 0.85;
+  filter: blur(22px);
+}
+
+.orbit-command-canvas {
+  position: relative;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--orbit-surface) 98%, var(--orbit-accent) 2%) 0%, var(--orbit-surface) 100%);
+  border: 1px solid var(--orbit-border-strong);
+  box-shadow:
+    0 24px 60px -22px color-mix(in srgb, var(--orbit-accent) 24%, transparent),
+    var(--orbit-shadow-md);
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.orbit-command-canvas:focus-within {
+  border-color: color-mix(in srgb, var(--orbit-accent) 72%, var(--orbit-border-strong));
+  box-shadow:
+    0 0 0 4px var(--orbit-accent-tint),
+    0 28px 66px -22px color-mix(in srgb, var(--orbit-accent) 32%, transparent),
+    var(--orbit-shadow-md);
+}
+
+.orbit-bento-featured {
+  background:
+    radial-gradient(ellipse 85% 75% at 100% 0%, var(--orbit-accent-tint), transparent 64%),
+    linear-gradient(160deg, var(--orbit-elevated) 0%, var(--orbit-surface) 60%);
+  border: 1px solid var(--orbit-border-strong);
+  box-shadow: var(--orbit-shadow-sm);
+  transition: border-color 180ms ease, transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.orbit-bento-featured:hover {
+  border-color: color-mix(in srgb, var(--orbit-accent) 55%, var(--orbit-border-strong));
+  transform: translateY(-2px);
+}
+
+.orbit-bento-card {
+  background: var(--orbit-surface);
+  border: 1px solid var(--orbit-border);
+  box-shadow: var(--orbit-shadow-sm);
+  transition: border-color 180ms ease, background-color 180ms ease, transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.orbit-bento-card:hover {
+  border-color: var(--orbit-border-strong);
+  background: var(--orbit-elevated);
+  transform: translateY(-2px);
+}
+
+.orbit-bento-band {
+  background:
+    linear-gradient(90deg, var(--orbit-accent-tint) 0%, transparent 44%),
+    var(--orbit-surface);
+  border: 1px solid var(--orbit-border);
+  box-shadow: var(--orbit-shadow-sm);
+  transition: border-color 180ms ease;
+}
+
+.orbit-bento-band:hover {
+  border-color: var(--orbit-border-strong);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orbit-bento-featured:hover,
+  .orbit-bento-card:hover {
+    transform: none;
+  }
+}
+
+/* Reference-Inspired Full-Viewport Orbital Homepage */
+.orbit-ref-stage {
+  position: relative;
+  overflow-x: clip;
+  background:
+    radial-gradient(ellipse 68% 54% at 50% 42%, color-mix(in srgb, var(--orbit-accent) 18%, transparent), transparent 72%),
+    radial-gradient(ellipse 46% 42% at 88% 72%, color-mix(in srgb, var(--orbit-accent) 22%, transparent), transparent 74%),
+    radial-gradient(ellipse 40% 38% at 12% 18%, color-mix(in srgb, var(--orbit-accent) 14%, transparent), transparent 72%),
+    var(--orbit-bg);
+}
+
+html[data-appearance="dark"] .orbit-ref-stage {
+  background:
+    radial-gradient(ellipse 64% 52% at 50% 44%, color-mix(in srgb, var(--orbit-accent) 22%, transparent), transparent 72%),
+    radial-gradient(ellipse 48% 46% at 92% 76%, color-mix(in srgb, var(--orbit-accent) 28%, transparent), transparent 74%),
+    radial-gradient(ellipse 42% 38% at 10% 12%, color-mix(in srgb, var(--orbit-accent) 18%, transparent), transparent 70%),
+    color-mix(in srgb, var(--orbit-bg) 82%, #000000 18%);
+}
+
+html[data-appearance="light"] .orbit-ref-stage {
+  background:
+    radial-gradient(ellipse 68% 54% at 50% 38%, color-mix(in srgb, var(--orbit-accent) 14%, transparent), transparent 70%),
+    radial-gradient(ellipse 46% 42% at 90% 78%, color-mix(in srgb, var(--orbit-accent) 16%, transparent), transparent 72%),
+    radial-gradient(ellipse 40% 36% at 10% 16%, color-mix(in srgb, var(--orbit-accent) 10%, transparent), transparent 70%),
+    var(--orbit-bg);
+}
+
+.orbit-ref-backdrop {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 0;
+}
+
+html[data-appearance="light"] .orbit-ref-backdrop {
+  opacity: 0.42;
+}
+
+.orbit-hero-emblem-glow {
+  background: radial-gradient(circle, color-mix(in srgb, var(--orbit-accent-soft) 60%, var(--orbit-accent) 40%), transparent 70%);
+}
+
+html[data-appearance="light"] .orbit-hero-emblem-glow {
+  opacity: 0.2;
+}
+
+html[data-appearance="light"] .orbit-ref-backdrop {
+  opacity: 0.36;
+}
+
+.orbit-ref-wordmark-svg {
+  filter: drop-shadow(0 8px 28px color-mix(in srgb, var(--orbit-accent) 28%, transparent));
+}
+
+html[data-appearance="light"] .orbit-ref-wordmark-svg {
+  filter: drop-shadow(0 4px 14px color-mix(in srgb, var(--orbit-accent) 16%, transparent));
+}
+
+.orbit-ref-pill {
+  background: color-mix(in srgb, var(--orbit-surface) 72%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid color-mix(in srgb, var(--orbit-accent-soft) 34%, var(--orbit-border-strong));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--orbit-accent) 10%, transparent),
+    0 18px 46px -18px color-mix(in srgb, var(--orbit-accent) 42%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--orbit-text) 14%, transparent);
+  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+}
+
+.orbit-ref-pill:focus-within,
+.orbit-ref-pill:hover {
+  border-color: color-mix(in srgb, var(--orbit-accent-soft) 68%, var(--orbit-accent));
+  box-shadow:
+    0 0 0 4px var(--orbit-accent-tint),
+    0 22px 54px -16px color-mix(in srgb, var(--orbit-accent) 55%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--orbit-text) 18%, transparent);
+}
+
+html[data-appearance="light"] .orbit-ref-pill {
+  background: color-mix(in srgb, var(--orbit-surface) 88%, transparent);
+  box-shadow:
+    0 16px 38px -18px color-mix(in srgb, var(--orbit-accent) 28%, transparent),
+    var(--orbit-shadow-md);
+}
+
+.orbit-ref-send-btn {
+  background: linear-gradient(135deg, var(--orbit-accent-soft) 0%, var(--orbit-accent) 60%, var(--orbit-accent-strong) 100%);
+  color: var(--orbit-accent-fg);
+  box-shadow:
+    0 0 22px color-mix(in srgb, var(--orbit-accent) 62%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 150ms ease, filter 150ms ease;
+}
+
+.orbit-ref-send-btn:hover {
+  transform: scale(1.05);
+  filter: brightness(1.08);
+  box-shadow:
+    0 0 28px color-mix(in srgb, var(--orbit-accent-soft) 72%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.orbit-ref-send-btn:active {
+  transform: scale(0.96);
+}
+
+/* Midnight Black high-contrast silver glowing send button to mirror reference */
+html[data-theme="midnight-black"][data-appearance="dark"] .orbit-ref-send-btn {
+  background: linear-gradient(135deg, #f8fafc 0%, #cbd5e1 100%);
+  color: #090d16;
+  box-shadow: 0 0 22px rgba(203, 213, 225, 0.45);
+}
+
+.orbit-ref-card {
+  position: relative;
+  background:
+    radial-gradient(ellipse 95% 85% at 25% 15%, color-mix(in srgb, var(--orbit-accent) 18%, transparent), transparent 68%),
+    color-mix(in srgb, var(--orbit-surface) 74%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid color-mix(in srgb, var(--orbit-accent-soft) 24%, var(--orbit-border-strong));
+  box-shadow:
+    0 18px 42px -24px color-mix(in srgb, var(--orbit-accent) 40%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--orbit-text) 12%, transparent);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.orbit-ref-card:hover {
+  transform: translateY(-3px);
+  border-color: color-mix(in srgb, var(--orbit-accent-soft) 58%, var(--orbit-accent));
+  box-shadow:
+    0 24px 48px -20px color-mix(in srgb, var(--orbit-accent) 52%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--orbit-text) 18%, transparent);
+}
+
+html[data-appearance="light"] .orbit-ref-card {
+  background:
+    radial-gradient(ellipse 95% 85% at 20% 0%, color-mix(in srgb, var(--orbit-accent) 8%, transparent), transparent 64%),
+    color-mix(in srgb, var(--orbit-surface) 90%, transparent);
+  box-shadow:
+    0 12px 28px -18px color-mix(in srgb, var(--orbit-accent) 20%, transparent),
+    var(--orbit-shadow-sm);
+}
+
+.orbit-ref-glass-pill {
+  background: color-mix(in srgb, var(--orbit-surface) 70%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--orbit-border-strong);
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+
+.orbit-ref-glass-pill:hover {
+  background: color-mix(in srgb, var(--orbit-elevated) 86%, transparent);
+  border-color: color-mix(in srgb, var(--orbit-accent-soft) 48%, var(--orbit-border-strong));
+}
+
+.orbit-ref-rail-active {
+  background: linear-gradient(160deg, var(--orbit-accent-soft) 0%, var(--orbit-accent) 52%, var(--orbit-accent-strong) 100%);
+  color: var(--orbit-accent-fg);
+  box-shadow: 0 8px 24px -6px color-mix(in srgb, var(--orbit-accent) 62%, transparent);
+}
+
+html[data-theme="midnight-black"][data-appearance="dark"] .orbit-ref-rail-active {
+  background: linear-gradient(160deg, #334155 0%, #1e293b 100%);
+  color: #f8fafc;
+  box-shadow: 0 6px 20px -6px rgba(148, 163, 184, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orbit-ref-card:hover,
+  .orbit-ref-send-btn:hover,
+  .orbit-ref-send-btn:active {
+    transform: none;
+  }
+}
+
+/* Premium Visual Theme Gallery */
+.orbit-theme-card {
+  position: relative;
+  background: var(--orbit-surface);
+  border: 1px solid var(--orbit-border);
+  box-shadow: var(--orbit-shadow-sm);
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), border-color 200ms ease, box-shadow 220ms ease, background-color 200ms ease;
+}
+
+.orbit-theme-card:hover {
+  transform: translateY(-3px);
+  border-color: var(--orbit-border-strong);
+  box-shadow: var(--orbit-shadow-md);
+}
+
+.orbit-theme-card[data-selected="true"] {
+  background: var(--orbit-elevated);
+  border-color: var(--orbit-accent-soft);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--orbit-accent) 45%, transparent),
+    0 0 0 4px var(--orbit-accent-tint),
+    0 20px 44px -20px color-mix(in srgb, var(--orbit-accent) 55%, transparent);
+}
+
+.orbit-theme-mini-stage {
+  position: relative;
+  overflow: hidden;
+  transition: background 240ms ease, border-color 240ms ease;
+}
+
+.orbit-theme-mini-wave {
+  transition: opacity 220ms ease, transform 320ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.orbit-theme-card:hover .orbit-theme-mini-wave {
+  transform: scale(1.03);
+}
+
+.orbit-live-atmosphere {
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 68% 90% at 88% 50%, color-mix(in srgb, var(--orbit-accent) 26%, transparent), transparent 68%),
+    radial-gradient(ellipse 52% 80% at 12% 15%, color-mix(in srgb, var(--orbit-accent-soft) 14%, transparent), transparent 70%),
+    color-mix(in srgb, var(--orbit-surface) 92%, var(--orbit-bg));
+  border: 1px solid color-mix(in srgb, var(--orbit-accent-soft) 32%, var(--orbit-border-strong));
+  box-shadow:
+    0 20px 46px -24px color-mix(in srgb, var(--orbit-accent) 46%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--orbit-text) 12%, transparent);
+  transition: background 260ms ease, border-color 260ms ease, box-shadow 260ms ease;
+}
+
+/* Smooth subtle transition on theme switches across surfaces */
+body,
+aside,
+header,
+.orbit-surface,
+.orbit-ref-stage,
+.orbit-ref-card,
+.orbit-ref-pill,
+.orbit-ref-send-btn,
+.orbit-ref-rail-active {
+  transition: background-color 220ms ease, border-color 220ms ease, color 180ms ease, box-shadow 220ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orbit-theme-card,
+  .orbit-theme-card:hover,
+  .orbit-theme-mini-wave,
+  .orbit-theme-card:hover .orbit-theme-mini-wave,
+  .orbit-live-atmosphere,
+  body,
+  aside,
+  header,
+  .orbit-surface,
+  .orbit-ref-stage,
+  .orbit-ref-card,
+  .orbit-ref-pill,
+  .orbit-ref-send-btn,
+  .orbit-ref-rail-active {
+    transition: none;
+    transform: none;
+  }
+}
+
 .orbit-btn-primary {
   background-color: var(--orbit-accent);
   color: var(--orbit-accent-fg);
@@ -451,6 +899,21 @@ html[data-theme="silver"][data-appearance="light"] {
 
 .orbit-btn-secondary:hover:not(:disabled) {
   background-color: var(--orbit-hover);
+}
+
+.orbit-btn-danger {
+  background-color: var(--orbit-danger-solid);
+  color: var(--orbit-danger-fg);
+  box-shadow: var(--orbit-shadow-sm);
+  transition: background-color 150ms ease, transform 120ms ease, opacity 150ms ease;
+}
+
+.orbit-btn-danger:hover:not(:disabled) {
+  background-color: var(--orbit-danger-solid-hover);
+}
+
+.orbit-btn-danger:active:not(:disabled) {
+  transform: scale(0.985);
 }
 
 .orbit-input {

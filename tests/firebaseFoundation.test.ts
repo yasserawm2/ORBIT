@@ -45,14 +45,14 @@ function createMemoryStorage(): StorageLike {
 }
 
 describe('Firebase configuration metadata and validation', () => {
-  it('locks confirmed orbit-a9652 Standard nam5 Email/Password-only settings', () => {
+  it('locks confirmed orbit-a9652 Standard nam5 Email/Password and Google OAuth settings', () => {
     assert.equal(ORBIT_FIREBASE_PROJECT_ID, 'orbit-a9652');
     assert.equal(ORBIT_FIREBASE_AUTH_DOMAIN, 'orbit-a9652.firebaseapp.com');
     assert.equal(ORBIT_FIREBASE_APP_ID, '1:454730526301:web:edbd0c5b1a44ab6eb1e7b4');
     assert.equal(ORBIT_FIRESTORE_DATABASE_ID, '(default)');
     assert.equal(ORBIT_FIRESTORE_EDITION, 'standard');
     assert.equal(ORBIT_FIRESTORE_REGION, 'nam5');
-    assert.deepEqual(ALLOWED_AUTH_PROVIDERS, ['password']);
+    assert.deepEqual(ALLOWED_AUTH_PROVIDERS, ['password', 'google.com']);
     assert.equal(ORBIT_FIREBASE_METADATA.fileAnalysisCloudSync, false);
   });
 
@@ -65,12 +65,20 @@ describe('Firebase configuration metadata and validation', () => {
     assert.equal(placeholder.configured, false);
     assert.equal(isFirebaseConfigured({ apiKey: 'YOUR_FIREBASE_WEB_API_KEY' }), false);
 
+    const pastedSnippet = validateFirebaseConfig({
+      apiKey: 'const firebaseConfig = { apiKey: "AIzaFakeSnippet1234567890123456789012", projectId: "orbit-a9652" };',
+    });
+    assert.equal(pastedSnippet.configured, false);
+    assert.deepEqual(pastedSnippet.invalidFields, ['apiKey']);
+    assert.equal(pastedSnippet.configIssue, 'invalid_api_key_format');
+
     const ready = validateFirebaseConfig({
       apiKey: 'AIzaTestPublicClientKeyValue123456',
       messagingSenderId: '454730526301',
     });
     assert.equal(ready.configured, true);
     assert.deepEqual(ready.missingFields, []);
+    assert.deepEqual(ready.invalidFields, []);
     assert.equal(ready.config.projectId, 'orbit-a9652');
     assert.equal(ready.config.messagingSenderId, '454730526301');
   });

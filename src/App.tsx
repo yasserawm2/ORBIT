@@ -178,6 +178,33 @@ export default function App() {
 
       setIsStreaming(true);
       let accumulated = '';
+      let hasPaintedFirstToken = false;
+      let rafId: number | null = null;
+
+      const applyStreamingSnapshot = (snapshot: string, persist = false) => {
+        store.setThreads(
+          (prev) =>
+            prev.map((th) =>
+              th.id === targetThreadId
+                ? {
+                    ...th,
+                    updatedAt: new Date().toISOString(),
+                    messages: th.messages.map((m) =>
+                      m.id === replyId ? { ...m, content: snapshot } : m
+                    ),
+                  }
+                : th
+            ),
+          { persist }
+        );
+      };
+
+      const cancelPendingFrame = () => {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      };
 
       try {
         const result = await streamOrbitChat({
@@ -194,45 +221,47 @@ export default function App() {
             } else if (meta.source === 'demo' && meta.message) {
               setDemoNotice(meta.message);
             }
-            store.setThreads((prev) =>
-              prev.map((th) =>
-                th.id === targetThreadId
-                  ? {
-                      ...th,
-                      messages: th.messages.map((m) =>
-                        m.id === replyId
-                          ? {
-                              ...m,
-                              source: meta.source,
-                              fallbackNotice: meta.source === 'demo' ? meta.message : undefined,
-                            }
-                          : m
-                      ),
-                    }
-                  : th
-              )
+            store.setThreads(
+              (prev) =>
+                prev.map((th) =>
+                  th.id === targetThreadId
+                    ? {
+                        ...th,
+                        messages: th.messages.map((m) =>
+                          m.id === replyId
+                            ? {
+                                ...m,
+                                source: meta.source,
+                                fallbackNotice: meta.source === 'demo' ? meta.message : undefined,
+                              }
+                            : m
+                        ),
+                      }
+                    : th
+                ),
+              { persist: false }
             );
           },
           onDelta: (chunk) => {
             if (controller.signal.aborted) return;
             accumulated += chunk;
-            const snapshot = accumulated;
-            store.setThreads((prev) =>
-              prev.map((th) =>
-                th.id === targetThreadId
-                  ? {
-                      ...th,
-                      updatedAt: new Date().toISOString(),
-                      messages: th.messages.map((m) =>
-                        m.id === replyId ? { ...m, content: snapshot } : m
-                      ),
-                    }
-                  : th
-              )
-            );
+            if (!hasPaintedFirstToken) {
+              // Render the very first token immediately for lowest perceived TTFT.
+              hasPaintedFirstToken = true;
+              applyStreamingSnapshot(accumulated, false);
+              return;
+            }
+            if (rafId !== null) return;
+            rafId = window.requestAnimationFrame(() => {
+              rafId = null;
+              if (!controller.signal.aborted) {
+                applyStreamingSnapshot(accumulated, false);
+              }
+            });
           },
         });
 
+        cancelPendingFrame();
         store.setThreads((prev) =>
           prev.map((th) =>
             th.id === targetThreadId
@@ -243,6 +272,7 @@ export default function App() {
                     m.id === replyId
                       ? {
                           ...m,
+                          content: accumulated || m.content,
                           isStreaming: false,
                           source: result.source,
                           fallbackNotice: result.notice,
@@ -254,6 +284,7 @@ export default function App() {
           )
         );
       } catch (err) {
+        cancelPendingFrame();
         if (controller.signal.aborted) {
           store.setThreads((prev) =>
             prev.map((th) =>
@@ -261,7 +292,9 @@ export default function App() {
                 ? {
                     ...th,
                     messages: th.messages.map((m) =>
-                      m.id === replyId ? { ...m, isStreaming: false } : m
+                      m.id === replyId
+                        ? { ...m, content: accumulated || m.content, isStreaming: false }
+                        : m
                     ),
                   }
                 : th
@@ -274,8 +307,8 @@ export default function App() {
           err instanceof Error
             ? err.message
             : store.language === 'ar'
-            ? 'تعذّر الحصول على رد من Gemini. يرجى المحاولة مرة أخرى.'
-            : 'Unable to get a response from Gemini. Please try again.';
+            ? 'تعذّر الحصول على رد من خدمة الذكاء الاصطناعي. يرجى المحاولة مرة أخرى.'
+            : 'Unable to get a response from the AI service. Please try again.';
 
         store.setThreads((prev) =>
           prev.map((th) =>
@@ -293,6 +326,7 @@ export default function App() {
           )
         );
       } finally {
+        cancelPendingFrame();
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
           setIsStreaming(false);
@@ -503,12 +537,14 @@ export default function App() {
       onSelectThread={handleSelectThread}
       onNewChat={handleNewChat}
       onDeleteThread={handleDeleteThread}
+      onTogglePinThread={handleTogglePinThread}
       openTaskCount={openTaskCount}
     >
       {activeSection === 'home' && (
         <HomeView
           t={t}
           language={store.language}
+          onToggleLanguage={store.toggleLanguage}
           onNavigate={setActiveSection}
           onLaunchPrompt={handleLaunchPrompt}
           threads={store.threads}

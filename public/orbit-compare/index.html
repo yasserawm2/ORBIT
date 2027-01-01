@@ -1,0 +1,1220 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>ORBIT — Visual Review & Theme Gallery (Temporary)</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #070b14;
+      --surface: #0e1628;
+      --surface-2: #121c33;
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(148, 163, 184, 0.28);
+      --text: #f8fafc;
+      --text-muted: #94a3b8;
+      --accent: #2563eb;
+      --accent-soft: #60a5fa;
+      --accent-tint: rgba(37, 99, 235, 0.16);
+      --warn-bg: rgba(245, 158, 11, 0.1);
+      --warn-border: rgba(245, 158, 11, 0.3);
+      --warn-text: #fbbf24;
+      color-scheme: dark;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "Inter", system-ui, -apple-system, sans-serif;
+      background:
+        radial-gradient(65% 40% at 50% 0%, rgba(37, 99, 235, 0.16), transparent 70%),
+        var(--bg);
+      color: var(--text);
+      min-height: 100dvh;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .wrap {
+      max-width: 1480px;
+      margin: 0 auto;
+      padding: 16px 14px 48px;
+    }
+
+    @media (min-width: 640px) {
+      .wrap { padding: 24px 24px 64px; }
+    }
+
+    .notice {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 16px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn-text);
+      font-size: 12.5px;
+      line-height: 1.45;
+      margin-bottom: 18px;
+    }
+
+    .notice a {
+      color: #fde68a;
+      font-weight: 600;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+      white-space: nowrap;
+    }
+
+    header.top {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 20px;
+    }
+
+    @media (min-width: 900px) {
+      header.top {
+        flex-direction: row;
+        align-items: flex-end;
+        justify-content: space-between;
+      }
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--accent-soft);
+      margin-bottom: 6px;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--accent);
+      box-shadow: 0 0 12px rgba(37, 99, 235, 0.8);
+    }
+
+    h1 {
+      margin: 0;
+      font-family: "Plus Jakarta Sans", "Inter", sans-serif;
+      font-size: clamp(1.45rem, 3vw, 2rem);
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      line-height: 1.15;
+    }
+
+    .sub {
+      margin: 6px 0 0;
+      color: var(--text-muted);
+      font-size: 13.5px;
+      line-height: 1.5;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 24px;
+    }
+
+    @media (min-width: 860px) {
+      .toolbar {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+      }
+    }
+
+    .seg {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      overflow-x: auto;
+      max-width: 100%;
+      scrollbar-width: none;
+    }
+
+    .seg::-webkit-scrollbar { display: none; }
+
+    .seg button {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 8px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s ease, color 0.15s ease;
+      min-height: 36px;
+    }
+
+    .seg button:hover { color: var(--text); }
+
+    .seg button[aria-pressed="true"] {
+      background: var(--accent-tint);
+      color: var(--accent-soft);
+      box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.28);
+    }
+
+    .seg.mode button[aria-pressed="true"] {
+      background: var(--accent);
+      color: #fff;
+      box-shadow: none;
+    }
+
+    .cards {
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 20px 44px -28px rgba(0, 0, 0, 0.8);
+    }
+
+    .card[hidden] { display: none; }
+
+    .card-head {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 16px;
+    }
+
+    @media (min-width: 640px) {
+      .card-head { padding: 16px 20px; }
+    }
+
+    .card-title {
+      margin: 0;
+      font-family: "Plus Jakarta Sans", "Inter", sans-serif;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+    }
+
+    .card-meta {
+      margin: 2px 0 0;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--accent-tint);
+      color: var(--accent-soft);
+      border: 1px solid rgba(96, 165, 250, 0.25);
+      white-space: nowrap;
+    }
+
+    .card-body {
+      padding: 14px;
+    }
+
+    @media (min-width: 640px) {
+      .card-body { padding: 18px; }
+    }
+
+    /* Side-by-Side Layout */
+    .compare-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 14px;
+    }
+
+    @media (min-width: 760px) {
+      .compare-grid.desktop-pair,
+      .compare-grid.mobile-pair {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+
+    .compare-grid.mobile-pair.force-side {
+      grid-template-columns: 1fr 1fr;
+    }
+
+    .compare-grid.mobile-pair {
+      max-width: 920px;
+      margin: 0 auto;
+    }
+
+    body[data-mode="stacked"] .compare-grid {
+      grid-template-columns: 1fr !important;
+      max-width: 1100px;
+      margin: 0 auto;
+    }
+
+    body[data-mode="stacked"] .compare-grid.mobile-pair {
+      max-width: 440px;
+    }
+
+    figure.shot {
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    figure.shot figcaption {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    figure.shot figcaption .after-label { color: var(--accent-soft); }
+
+    .img-btn {
+      display: block;
+      padding: 0;
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      overflow: hidden;
+      background: #050912;
+      cursor: zoom-in;
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+
+    .img-btn:hover { border-color: var(--accent-soft); }
+    .img-btn.after { border-color: rgba(59, 130, 246, 0.45); }
+
+    .img-btn img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    /* Interactive Wipe Slider */
+    .slider-wrap {
+      display: none;
+      position: relative;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border-strong);
+      background: #050912;
+      user-select: none;
+      touch-action: pan-y;
+      margin: 0 auto;
+    }
+
+    .slider-wrap.is-mobile { max-width: 420px; }
+
+    body[data-mode="slider"] .has-slider .compare-grid { display: none; }
+    body[data-mode="slider"] .has-slider .slider-wrap { display: block; }
+
+    .slider-wrap img {
+      display: block;
+      width: 100%;
+      height: auto;
+      pointer-events: none;
+    }
+
+    .slider-after {
+      position: absolute;
+      inset: 0;
+      clip-path: inset(0 0 0 var(--pos, 50%));
+    }
+
+    .slider-tag {
+      position: absolute;
+      top: 10px;
+      z-index: 4;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: rgba(7, 11, 20, 0.82);
+      color: #e2e8f0;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      pointer-events: none;
+      backdrop-filter: blur(6px);
+    }
+
+    .slider-tag.left { left: 10px; }
+    .slider-tag.right { right: 10px; color: #93c5fd; border-color: rgba(96, 165, 250, 0.45); }
+
+    .slider-line {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: var(--pos, 50%);
+      width: 2px;
+      background: #60a5fa;
+      box-shadow: 0 0 12px rgba(37, 99, 235, 0.9);
+      pointer-events: none;
+      z-index: 3;
+      transform: translateX(-50%);
+    }
+
+    .slider-handle {
+      position: absolute;
+      top: 50%;
+      left: var(--pos, 50%);
+      transform: translate(-50%, -50%);
+      width: 40px;
+      height: 40px;
+      border-radius: 999px;
+      background: #2563eb;
+      color: #fff;
+      border: 2px solid #fff;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+      display: grid;
+      place-items: center;
+      font-size: 14px;
+      font-weight: 700;
+      pointer-events: none;
+      z-index: 4;
+    }
+
+    .slider-range {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      opacity: 0;
+      cursor: ew-resize;
+      z-index: 5;
+    }
+
+    .extras-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+    }
+
+    @media (min-width: 820px) {
+      .extras-grid {
+        grid-template-columns: 1.4fr 0.6fr;
+        align-items: start;
+      }
+    }
+
+    .full-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+    }
+
+    @media (min-width: 820px) {
+      .full-grid {
+        grid-template-columns: 1.8fr 0.7fr;
+        align-items: start;
+      }
+    }
+
+    .hint {
+      margin: 10px 0 0;
+      font-size: 12px;
+      color: var(--text-muted);
+      text-align: center;
+    }
+
+    /* Section Headings & Theme Gallery */
+    .section-band {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 10px 16px;
+      padding: 20px 2px 6px;
+      margin-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .section-band[hidden] { display: none; }
+
+    .section-band.first {
+      margin-top: 0;
+      padding-top: 2px;
+      border-top: 0;
+    }
+
+    .section-band h2 {
+      margin: 0;
+      font-family: "Plus Jakarta Sans", "Inter", sans-serif;
+      font-size: clamp(1.2rem, 2.4vw, 1.55rem);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .section-band p {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--text-muted);
+      line-height: 1.45;
+    }
+
+    .section-eyebrow {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent-soft);
+      margin-bottom: 4px;
+    }
+
+    .swatch-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .swatch-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      flex-shrink: 0;
+    }
+
+    .gallery-grid-2 {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+    }
+
+    @media (min-width: 760px) {
+      .gallery-grid-2 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    .gallery-grid-3 {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+    }
+
+    @media (min-width: 820px) {
+      .gallery-grid-3 {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+    }
+
+    .rtl-mobile-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+
+    @media (min-width: 900px) {
+      .rtl-mobile-grid {
+        grid-template-columns: minmax(0, 1.5fr) minmax(0, 0.72fr) minmax(0, 0.72fr);
+      }
+    }
+
+    .light-full-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+
+    @media (min-width: 860px) {
+      .light-full-grid {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      }
+    }
+
+    .mobile-shot-cap {
+      max-width: 380px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    @media (min-width: 900px) {
+      .mobile-shot-cap { max-width: none; }
+    }
+
+    .hex-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--text-muted);
+      direction: ltr;
+    }
+
+    .notice-links {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .scroll-mt { scroll-margin-top: 16px; }
+
+    /* Fullscreen Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(3, 6, 12, 0.94);
+      backdrop-filter: blur(8px);
+      display: none;
+      flex-direction: column;
+      padding: 12px;
+    }
+
+    .lightbox.open { display: flex; }
+
+    .lightbox-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 6px 4px 12px;
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .lightbox-close {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
+      color: var(--text);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 8px 14px;
+      border-radius: 10px;
+      cursor: pointer;
+      min-height: 38px;
+    }
+
+    .lightbox-scroll {
+      flex: 1;
+      overflow: auto;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      padding: 4px;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .lightbox-scroll img {
+      max-width: 100%;
+      height: auto;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+    }
+
+    footer {
+      margin-top: 28px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text-muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body data-mode="side">
+  <div class="wrap">
+    <div class="notice" role="status">
+      <span><strong>Temporary Visual Review Viewer</strong> — Read-only screenshot comparison &amp; Theme Gallery. ORBIT app code, storage, and <code>CLOUD_SYNC_ENABLED=false</code> are unchanged.</span>
+      <span class="notice-links">
+        <a href="#theme-gallery">Jump to Theme Gallery ↓</a>
+        <a href="/">← Open Live ORBIT</a>
+      </span>
+    </div>
+
+    <header class="top">
+      <div>
+        <div class="brand"><span class="dot"></span>ORBIT · VISUAL REVIEW</div>
+        <h1>Homepage Comparison &amp; Theme Gallery</h1>
+        <p class="sub">Preserved Before vs After homepage comparisons plus the new 6-theme visual gallery, Light Mode, Arabic RTL, mobile, and applied homepage previews. Tap any image to zoom.</p>
+      </div>
+      <div class="seg mode" role="group" aria-label="View layout">
+        <button type="button" data-set-mode="side" aria-pressed="true">Side by Side</button>
+        <button type="button" data-set-mode="slider" aria-pressed="false">Slider</button>
+        <button type="button" data-set-mode="stacked" aria-pressed="false">Stacked</button>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <div class="seg" role="group" aria-label="Filter comparisons">
+        <button type="button" data-filter="all" aria-pressed="true">All</button>
+        <button type="button" data-filter="theme-gallery" aria-pressed="false">Theme Gallery (15)</button>
+        <button type="button" data-filter="desktop-dark" aria-pressed="false">Desktop Dark</button>
+        <button type="button" data-filter="mobile-dark" aria-pressed="false">Mobile Dark</button>
+        <button type="button" data-filter="light" aria-pressed="false">Light Mode</button>
+        <button type="button" data-filter="ar-rtl" aria-pressed="false">Arabic RTL</button>
+        <button type="button" data-filter="extras" aria-pressed="false">Burgundy &amp; Full Page</button>
+      </div>
+    </div>
+
+    <main class="cards">
+      <div class="section-band first" data-section-header="homepage">
+        <div>
+          <div class="section-eyebrow">Section 1 · Preserved</div>
+          <h2>Homepage Comparison — Before vs After</h2>
+          <p>Previous Command Stage homepage compared against the Reference Orbital rebuild.</p>
+        </div>
+        <span class="pill">6 Groups</span>
+      </div>
+      <!-- 1. Desktop Ocean Blue Dark -->
+      <section class="card has-slider" data-category="desktop-dark">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Desktop — Ocean Blue Dark</h2>
+            <p class="card-meta">1440×900 · Default theme & appearance · Above-the-fold hero & metric band</p>
+          </div>
+          <span class="pill">Before vs After</span>
+        </div>
+        <div class="card-body">
+          <div class="compare-grid desktop-pair">
+            <figure class="shot">
+              <figcaption><span>BEFORE (Phase 2)</span><span>1440×900</span></figcaption>
+              <button type="button" class="img-btn" data-zoom="img/before_desktop_dark.png" data-caption="Desktop Ocean Blue Dark — BEFORE (Phase 2)">
+                <img src="img/before_desktop_dark.png" alt="Before desktop Ocean Blue dark homepage" loading="eager" />
+              </button>
+            </figure>
+            <figure class="shot">
+              <figcaption><span class="after-label">AFTER (Command Stage)</span><span>1440×900</span></figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/after_desktop_dark.png" data-caption="Desktop Ocean Blue Dark — AFTER (Command Stage)">
+                <img src="img/after_desktop_dark.png" alt="After desktop Ocean Blue dark homepage" loading="eager" />
+              </button>
+            </figure>
+          </div>
+
+          <div class="slider-wrap" style="--pos:50%">
+            <span class="slider-tag left">BEFORE</span>
+            <span class="slider-tag right">AFTER</span>
+            <img src="img/before_desktop_dark.png" alt="Before desktop Ocean Blue dark" />
+            <div class="slider-after">
+              <img src="img/after_desktop_dark.png" alt="After desktop Ocean Blue dark" />
+            </div>
+            <div class="slider-line"></div>
+            <div class="slider-handle" aria-hidden="true">↔</div>
+            <input class="slider-range" type="range" min="0" max="100" value="50" aria-label="Slide to compare Desktop Ocean Blue Dark Before and After" />
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Mobile Ocean Blue Dark -->
+      <section class="card has-slider" data-category="mobile-dark">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Mobile — Ocean Blue Dark</h2>
+            <p class="card-meta">390×844 · Phone viewport · Single-column flow, bottom bar & prompt readability</p>
+          </div>
+          <span class="pill">Before vs After</span>
+        </div>
+        <div class="card-body">
+          <div class="compare-grid mobile-pair">
+            <figure class="shot">
+              <figcaption><span>BEFORE (Phase 2)</span><span>390×844</span></figcaption>
+              <button type="button" class="img-btn" data-zoom="img/before_mobile_dark.png" data-caption="Mobile Ocean Blue Dark — BEFORE (Phase 2)">
+                <img src="img/before_mobile_dark.png" alt="Before mobile Ocean Blue dark homepage" loading="lazy" />
+              </button>
+            </figure>
+            <figure class="shot">
+              <figcaption><span class="after-label">AFTER (Command Stage)</span><span>390×844</span></figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/after_mobile_dark.png" data-caption="Mobile Ocean Blue Dark — AFTER (Command Stage)">
+                <img src="img/after_mobile_dark.png" alt="After mobile Ocean Blue dark homepage" loading="lazy" />
+              </button>
+            </figure>
+          </div>
+
+          <div class="slider-wrap is-mobile" style="--pos:50%">
+            <span class="slider-tag left">BEFORE</span>
+            <span class="slider-tag right">AFTER</span>
+            <img src="img/before_mobile_dark.png" alt="Before mobile Ocean Blue dark" />
+            <div class="slider-after">
+              <img src="img/after_mobile_dark.png" alt="After mobile Ocean Blue dark" />
+            </div>
+            <div class="slider-line"></div>
+            <div class="slider-handle" aria-hidden="true">↔</div>
+            <input class="slider-range" type="range" min="0" max="100" value="50" aria-label="Slide to compare Mobile Ocean Blue Dark Before and After" />
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Desktop Ocean Blue Light -->
+      <section class="card has-slider" data-category="light">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Desktop — Ocean Blue Light</h2>
+            <p class="card-meta">1440×900 · Light appearance · Soft spotlight halo & elevated white composer</p>
+          </div>
+          <span class="pill">Before vs After</span>
+        </div>
+        <div class="card-body">
+          <div class="compare-grid desktop-pair">
+            <figure class="shot">
+              <figcaption><span>BEFORE (Phase 2)</span><span>1440×900</span></figcaption>
+              <button type="button" class="img-btn" data-zoom="img/before_desktop_light.png" data-caption="Desktop Ocean Blue Light — BEFORE (Phase 2)">
+                <img src="img/before_desktop_light.png" alt="Before desktop Ocean Blue light homepage" loading="lazy" />
+              </button>
+            </figure>
+            <figure class="shot">
+              <figcaption><span class="after-label">AFTER (Command Stage)</span><span>1440×900</span></figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/after_desktop_light.png" data-caption="Desktop Ocean Blue Light — AFTER (Command Stage)">
+                <img src="img/after_desktop_light.png" alt="After desktop Ocean Blue light homepage" loading="lazy" />
+              </button>
+            </figure>
+          </div>
+
+          <div class="slider-wrap" style="--pos:50%">
+            <span class="slider-tag left">BEFORE</span>
+            <span class="slider-tag right">AFTER</span>
+            <img src="img/before_desktop_light.png" alt="Before desktop Ocean Blue light" />
+            <div class="slider-after">
+              <img src="img/after_desktop_light.png" alt="After desktop Ocean Blue light" />
+            </div>
+            <div class="slider-line"></div>
+            <div class="slider-handle" aria-hidden="true">↔</div>
+            <input class="slider-range" type="range" min="0" max="100" value="50" aria-label="Slide to compare Desktop Ocean Blue Light Before and After" />
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Arabic RTL Desktop -->
+      <section class="card has-slider" data-category="ar-rtl">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Arabic RTL — Desktop</h2>
+            <p class="card-meta">1440×900 · IBM Plex Sans Arabic · Mirrored layout & LTR English tagline</p>
+          </div>
+          <span class="pill">Before vs After</span>
+        </div>
+        <div class="card-body">
+          <div class="compare-grid desktop-pair">
+            <figure class="shot">
+              <figcaption><span>BEFORE (Phase 2)</span><span>1440×900</span></figcaption>
+              <button type="button" class="img-btn" data-zoom="img/before_desktop_ar_rtl.png" data-caption="Arabic RTL Desktop — BEFORE (Phase 2)">
+                <img src="img/before_desktop_ar_rtl.png" alt="Before Arabic RTL desktop homepage" loading="lazy" />
+              </button>
+            </figure>
+            <figure class="shot">
+              <figcaption><span class="after-label">AFTER (Command Stage)</span><span>1440×900</span></figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/after_desktop_ar_rtl.png" data-caption="Arabic RTL Desktop — AFTER (Command Stage)">
+                <img src="img/after_desktop_ar_rtl.png" alt="After Arabic RTL desktop homepage" loading="lazy" />
+              </button>
+            </figure>
+          </div>
+
+          <div class="slider-wrap" style="--pos:50%">
+            <span class="slider-tag left">BEFORE</span>
+            <span class="slider-tag right">AFTER</span>
+            <img src="img/before_desktop_ar_rtl.png" alt="Before Arabic RTL desktop" />
+            <div class="slider-after">
+              <img src="img/after_desktop_ar_rtl.png" alt="After Arabic RTL desktop" />
+            </div>
+            <div class="slider-line"></div>
+            <div class="slider-handle" aria-hidden="true">↔</div>
+            <input class="slider-range" type="range" min="0" max="100" value="50" aria-label="Slide to compare Arabic RTL Desktop Before and After" />
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Bonus: Burgundy Theme + Mobile AR RTL (After Only) -->
+      <section class="card" data-category="extras">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Theme & Mobile RTL Previews (After)</h2>
+            <p class="card-meta">Burgundy Dark (1440×900), Midnight Black Dark (1440×900), and Mobile Arabic RTL (390×844)</p>
+          </div>
+          <span class="pill">After Only</span>
+        </div>
+        <div class="card-body">
+          <div class="compare-grid desktop-pair" style="margin-bottom:16px">
+            <figure class="shot">
+              <figcaption><span class="after-label">Burgundy Dark — Desktop</span><span>1440×900</span></figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/after_desktop_burgundy.png" data-caption="Burgundy Dark Desktop — AFTER (Reference Orbital)">
+                <img src="img/after_desktop_burgundy.png" alt="After Burgundy dark desktop homepage" loading="lazy" />
+              </button>
+            </figure>
+            <figure class="shot">
+              <figcaption><span class="after-label">Midnight Black Dark — Desktop</span><span>1440×900</span></figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/after_desktop_midnight.png" data-caption="Midnight Black Dark Desktop — AFTER (Reference Orbital)">
+                <img src="img/after_desktop_midnight.png" alt="After Midnight Black dark desktop homepage" loading="lazy" />
+              </button>
+            </figure>
+          </div>
+          <div style="max-width:360px;margin:0 auto">
+            <figure class="shot">
+              <figcaption><span class="after-label">Arabic RTL — Mobile</span><span>390×844</span></figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/after_mobile_ar_rtl.png" data-caption="Arabic RTL Mobile — AFTER (Reference Orbital)">
+                <img src="img/after_mobile_ar_rtl.png" alt="After Arabic RTL mobile homepage" loading="lazy" />
+              </button>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. Full-Page Scroll Views (After Only) -->
+      <section class="card" data-category="extras">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Full-Page Scroll Views (After)</h2>
+            <p class="card-meta">Complete Command Stage + Metric Band + Asymmetric Bento Showcase + Recent Activity Ledger + Footer</p>
+          </div>
+          <span class="pill">Full Page</span>
+        </div>
+        <div class="card-body">
+          <div class="full-grid">
+            <figure class="shot">
+              <figcaption><span class="after-label">Desktop Full Page</span><span>1440px wide</span></figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/after_desktop_full.png" data-caption="Desktop Full Page — AFTER (Command Stage)">
+                <img src="img/after_desktop_full.png" alt="After full-page desktop homepage" loading="lazy" />
+              </button>
+            </figure>
+            <figure class="shot">
+              <figcaption><span class="after-label">Mobile Full Page</span><span>390px wide</span></figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/after_mobile_full.png" data-caption="Mobile Full Page — AFTER (Command Stage)">
+                <img src="img/after_mobile_full.png" alt="After full-page mobile homepage" loading="lazy" />
+              </button>
+            </figure>
+          </div>
+          <p class="hint">Tip: Tap either full-page capture to inspect every section closely.</p>
+        </div>
+      </section>
+
+      <!-- DEDICATED THEME GALLERY SECTION -->
+      <div class="section-band scroll-mt" id="theme-gallery" data-section-header="theme-gallery">
+        <div>
+          <div class="section-eyebrow">Section 2 · New</div>
+          <h2>Theme Gallery</h2>
+          <p>All 15 screenshots of the redesigned Workspace → Appearance gallery: 6 Dark Mode themes, Light Mode, Arabic RTL, mobile, and live applied homepages.</p>
+        </div>
+        <span class="pill">15 Screenshots</span>
+      </div>
+
+      <!-- TG 1. All 6 Themes in Dark Mode -->
+      <section class="card" data-category="theme-gallery">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">All Six Themes — Dark Mode</h2>
+            <p class="card-meta">1440×900 · Workspace → Appearance miniature ORBIT previews across every palette</p>
+          </div>
+          <span class="pill">6 Themes · Dark</span>
+        </div>
+        <div class="card-body">
+          <div class="gallery-grid-2">
+            <figure class="shot">
+              <figcaption>
+                <span class="swatch-label"><span class="swatch-dot" style="background:#2563EB"></span><span class="after-label">Ocean Blue — Dark</span></span>
+                <span class="hex-code">#2563EB</span>
+              </figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/gallery/gallery_ocean_blue_dark.png" data-caption="Theme Gallery — Ocean Blue Dark (#2563EB)">
+                <img src="img/gallery/gallery_ocean_blue_dark.png" alt="ORBIT Theme Gallery with Ocean Blue Dark selected" loading="lazy" />
+              </button>
+            </figure>
+
+            <figure class="shot">
+              <figcaption>
+                <span class="swatch-label"><span class="swatch-dot" style="background:#812D49"></span><span class="after-label">Burgundy — Dark</span></span>
+                <span class="hex-code">#812D49</span>
+              </figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/gallery/gallery_burgundy_dark.png" data-caption="Theme Gallery — Burgundy Dark (#812D49)">
+                <img src="img/gallery/gallery_burgundy_dark.png" alt="ORBIT Theme Gallery with Burgundy Dark selected" loading="lazy" />
+              </button>
+            </figure>
+
+            <figure class="shot">
+              <figcaption>
+                <span class="swatch-label"><span class="swatch-dot" style="background:#16865C"></span><span class="after-label">Emerald Green — Dark</span></span>
+                <span class="hex-code">#16865C</span>
+              </figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/gallery/gallery_emerald_dark.png" data-caption="Theme Gallery — Emerald Green Dark (#16865C)">
+                <img src="img/gallery/gallery_emerald_dark.png" alt="ORBIT Theme Gallery with Emerald Green Dark selected" loading="lazy" />
+              </button>
+            </figure>
+
+            <figure class="shot">
+              <figcaption>
+                <span class="swatch-label"><span class="swatch-dot" style="background:#B58A32"></span><span class="after-label">Royal Gold — Dark</span></span>
+                <span class="hex-code">#B58A32</span>
+              </figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/gallery/gallery_silver_dark.png" data-caption="Theme Gallery — Royal Gold Dark (#B58A32)">
+                <img src="img/gallery/gallery_silver_dark.png" alt="ORBIT Theme Gallery with Royal Gold Dark selected" loading="lazy" />
+              </button>
+            </figure>
+
+            <figure class="shot">
+              <figcaption>
+                <span class="swatch-label"><span class="swatch-dot" style="background:#7955C9"></span><span class="after-label">Royal Purple — Dark</span></span>
+                <span class="hex-code">#7955C9</span>
+              </figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/gallery/gallery_violet_dark.png" data-caption="Theme Gallery — Royal Purple Dark (#7955C9)">
+                <img src="img/gallery/gallery_violet_dark.png" alt="ORBIT Theme Gallery with Royal Purple Dark selected" loading="lazy" />
+              </button>
+            </figure>
+
+            <figure class="shot">
+              <figcaption>
+                <span class="swatch-label"><span class="swatch-dot" style="background:#AEB8C7"></span><span class="after-label">Midnight Black / Silver — Dark</span></span>
+                <span class="hex-code">#AEB8C7</span>
+              </figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/gallery/gallery_midnight-black_dark.png" data-caption="Theme Gallery — Midnight Black / Silver Dark (#AEB8C7)">
+                <img src="img/gallery/gallery_midnight-black_dark.png" alt="ORBIT Theme Gallery with Midnight Black and Silver Dark selected" loading="lazy" />
+              </button>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <!-- TG 2. Light Mode & Full-Page Gallery -->
+      <section class="card" data-category="theme-gallery">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Light Mode &amp; Full-Page Gallery</h2>
+            <p class="card-meta">1440px wide · Representative Light Mode captures alongside the complete Ocean Blue Dark scroll view</p>
+          </div>
+          <span class="pill">Light &amp; Full Page</span>
+        </div>
+        <div class="card-body">
+          <div class="light-full-grid" style="margin-bottom:16px">
+            <figure class="shot">
+              <figcaption>
+                <span class="swatch-label"><span class="swatch-dot" style="background:#2563EB"></span><span class="after-label">Ocean Blue — Light Mode</span></span>
+                <span class="hex-code">#2563EB</span>
+              </figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/gallery/gallery_ocean_blue_light.png" data-caption="Theme Gallery — Ocean Blue Light Mode (#2563EB)">
+                <img src="img/gallery/gallery_ocean_blue_light.png" alt="ORBIT Theme Gallery in Ocean Blue Light Mode" loading="lazy" />
+              </button>
+            </figure>
+
+            <figure class="shot">
+              <figcaption>
+                <span class="swatch-label"><span class="swatch-dot" style="background:#B58A32"></span><span class="after-label">Royal Gold — Light Mode</span></span>
+                <span class="hex-code">#B58A32</span>
+              </figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/gallery/gallery_gold_light.png" data-caption="Theme Gallery — Royal Gold Light Mode (#B58A32)">
+                <img src="img/gallery/gallery_gold_light.png" alt="ORBIT Theme Gallery in Royal Gold Light Mode" loading="lazy" />
+              </button>
+            </figure>
+          </div>
+
+          <figure class="shot">
+            <figcaption>
+              <span class="swatch-label"><span class="swatch-dot" style="background:#2563EB"></span><span class="after-label">Ocean Blue Dark — Full-Page Gallery</span></span>
+              <span class="hex-code">1440px · Full Scroll</span>
+            </figcaption>
+            <button type="button" class="img-btn after" data-zoom="img/gallery/gallery_ocean_blue_dark_full.png" data-caption="Theme Gallery — Ocean Blue Dark Full-Page Scroll View">
+              <img src="img/gallery/gallery_ocean_blue_dark_full.png" alt="Full-page scroll capture of ORBIT Theme Gallery in Ocean Blue Dark" loading="lazy" />
+            </button>
+          </figure>
+        </div>
+      </section>
+
+      <!-- TG 3. Arabic RTL & Mobile Previews -->
+      <section class="card" data-category="theme-gallery">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Arabic RTL &amp; Mobile Previews</h2>
+            <p class="card-meta">Mirrored RTL layout with corrected LTR hex codes &amp; tagline (1440px), plus phone viewport captures (390px)</p>
+          </div>
+          <span class="pill">RTL &amp; Mobile</span>
+        </div>
+        <div class="card-body">
+          <div class="rtl-mobile-grid">
+            <figure class="shot">
+              <figcaption>
+                <span class="swatch-label"><span class="swatch-dot" style="background:#B58A32"></span><span class="after-label">Arabic RTL — Royal Gold Dark</span></span>
+                <span class="hex-code">1440px · RTL</span>
+              </figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/gallery/gallery_ar_rtl.png" data-caption="Theme Gallery — Arabic RTL (Royal Gold Dark, #B58A32)">
+                <img src="img/gallery/gallery_ar_rtl.png" alt="ORBIT Theme Gallery in Arabic RTL with Royal Gold Dark selected" loading="lazy" />
+              </button>
+            </figure>
+
+            <figure class="shot mobile-shot-cap">
+              <figcaption>
+                <span class="after-label">Mobile Viewport</span>
+                <span class="hex-code">390×844</span>
+              </figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/gallery/gallery_mobile_390.png" data-caption="Theme Gallery — Mobile Viewport (390×844)">
+                <img src="img/gallery/gallery_mobile_390.png" alt="ORBIT Theme Gallery on a 390 by 844 mobile viewport" loading="lazy" />
+              </button>
+            </figure>
+
+            <figure class="shot mobile-shot-cap">
+              <figcaption>
+                <span class="after-label">Mobile Full Page</span>
+                <span class="hex-code">390px · Full Scroll</span>
+              </figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/gallery/gallery_mobile_390_full.png" data-caption="Theme Gallery — Mobile Full-Page Scroll View (390px)">
+                <img src="img/gallery/gallery_mobile_390_full.png" alt="Full-page mobile scroll capture of ORBIT Theme Gallery" loading="lazy" />
+              </button>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <!-- TG 4. Applied Homepage Previews (Gold, Emerald, Royal Purple) -->
+      <section class="card" data-category="theme-gallery">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Applied Homepage Previews — Gold, Emerald &amp; Royal Purple</h2>
+            <p class="card-meta">1440×900 · Actual live ORBIT homepage after selecting each theme from the gallery (composition unchanged)</p>
+          </div>
+          <span class="pill">Applied Live</span>
+        </div>
+        <div class="card-body">
+          <div class="gallery-grid-3">
+            <figure class="shot">
+              <figcaption>
+                <span class="swatch-label"><span class="swatch-dot" style="background:#B58A32"></span><span class="after-label">Royal Gold — Homepage</span></span>
+                <span class="hex-code">#B58A32</span>
+              </figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/gallery/home_royal_gold_dark.png" data-caption="Applied Homepage — Royal Gold Dark (#B58A32)">
+                <img src="img/gallery/home_royal_gold_dark.png" alt="ORBIT homepage with Royal Gold Dark theme applied" loading="lazy" />
+              </button>
+            </figure>
+
+            <figure class="shot">
+              <figcaption>
+                <span class="swatch-label"><span class="swatch-dot" style="background:#16865C"></span><span class="after-label">Emerald Green — Homepage</span></span>
+                <span class="hex-code">#16865C</span>
+              </figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/gallery/home_emerald_dark.png" data-caption="Applied Homepage — Emerald Green Dark (#16865C)">
+                <img src="img/gallery/home_emerald_dark.png" alt="ORBIT homepage with Emerald Green Dark theme applied" loading="lazy" />
+              </button>
+            </figure>
+
+            <figure class="shot">
+              <figcaption>
+                <span class="swatch-label"><span class="swatch-dot" style="background:#7955C9"></span><span class="after-label">Royal Purple — Homepage</span></span>
+                <span class="hex-code">#7955C9</span>
+              </figcaption>
+              <button type="button" class="img-btn after" data-zoom="img/gallery/home_royal_purple_dark.png" data-caption="Applied Homepage — Royal Purple Dark (#7955C9)">
+                <img src="img/gallery/home_royal_purple_dark.png" alt="ORBIT homepage with Royal Purple Dark theme applied" loading="lazy" />
+              </button>
+            </figure>
+          </div>
+          <p class="hint">Tip: Tap any theme or applied homepage preview to inspect it at full resolution.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <span>ORBIT Temporary Visual Comparison Viewer · <code>/orbit-compare/</code></span>
+      <span>Safe to delete once review is finished.</span>
+    </footer>
+  </div>
+
+  <!-- Fullscreen Lightbox -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot zoom viewer">
+    <div class="lightbox-bar">
+      <span id="lightbox-caption">Screenshot</span>
+      <button type="button" class="lightbox-close" id="lightbox-close">Close ✕</button>
+    </div>
+    <div class="lightbox-scroll">
+      <img id="lightbox-img" src="" alt="Zoomed screenshot" />
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const modeButtons = document.querySelectorAll('[data-set-mode]');
+      const filterButtons = document.querySelectorAll('[data-filter]');
+      const cards = document.querySelectorAll('.card[data-category]');
+
+      modeButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const mode = btn.getAttribute('data-set-mode');
+          document.body.setAttribute('data-mode', mode);
+          modeButtons.forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+        });
+      });
+
+      filterButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const filter = btn.getAttribute('data-filter');
+          filterButtons.forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+          cards.forEach((card) => {
+            card.hidden = filter !== 'all' && card.getAttribute('data-category') !== filter;
+          });
+          const homeHeader = document.querySelector('[data-section-header="homepage"]');
+          const tgHeader = document.querySelector('[data-section-header="theme-gallery"]');
+          if (homeHeader) homeHeader.hidden = filter === 'theme-gallery';
+          if (tgHeader) tgHeader.hidden = filter !== 'all' && filter !== 'theme-gallery';
+        });
+      });
+
+      // Drag wipe sliders
+      document.querySelectorAll('.slider-wrap').forEach((wrap) => {
+        const range = wrap.querySelector('.slider-range');
+        if (!range) return;
+        const update = () => wrap.style.setProperty('--pos', range.value + '%');
+        range.addEventListener('input', update);
+        range.addEventListener('change', update);
+      });
+
+      // Zoom lightbox
+      const lightbox = document.getElementById('lightbox');
+      const lightboxImg = document.getElementById('lightbox-img');
+      const lightboxCaption = document.getElementById('lightbox-caption');
+      const lightboxClose = document.getElementById('lightbox-close');
+
+      const closeBox = () => {
+        lightbox.classList.remove('open');
+        lightboxImg.removeAttribute('src');
+      };
+
+      document.querySelectorAll('[data-zoom]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          lightboxImg.src = btn.getAttribute('data-zoom');
+          lightboxCaption.textContent = btn.getAttribute('data-caption') || 'Screenshot';
+          lightbox.classList.add('open');
+        });
+      });
+
+      lightboxClose.addEventListener('click', closeBox);
+      lightbox.addEventListener('click', (e) => {
+        if (e.target === lightbox || e.target.classList.contains('lightbox-scroll')) closeBox();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && lightbox.classList.contains('open')) closeBox();
+      });
+    })();
+  </script>
+</body>
+</html>

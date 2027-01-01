@@ -5,14 +5,25 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
  * from logs and error text before leaving the server.
  */
 export function scrubSecret(input: unknown): string {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const secretEnvValues = [
+    process.env.GEMINI_API_KEY,
+    process.env.UPSTASH_REDIS_REST_TOKEN,
+    process.env.ORBIT_SESSION_SECRET,
+    process.env.HEALTH_ADMIN_TOKEN,
+  ];
   let text = String(input ?? '');
-  if (apiKey.length >= 6) {
-    text = text.split(apiKey).join('[REDACTED]');
+  for (const raw of secretEnvValues) {
+    const val = (raw || '').trim();
+    if (val.length >= 6) {
+      text = text.split(val).join('[REDACTED]');
+    }
   }
   return text
     .replace(/AIza[0-9A-Za-z\-_]{15,}/g, '[REDACTED]')
+    .replace(/rediss?:\/\/[^\s"']+/gi, '[REDACTED_REDIS_URL]')
     .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/eyJ[A-Za-z0-9\-_]{10,}\.[A-Za-z0-9\-_]{10,}\.[A-Za-z0-9\-_]{10,}/g, '[REDACTED_JWT]')
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[REDACTED_EMAIL]')
     .replace(/([?&](?:key|api_key|token|secret)=)[^&\s"']+/gi, '$1[REDACTED]');
 }
 
@@ -50,11 +61,12 @@ export function createSecurityHeadersMiddleware(options: SecurityHeadersOptions)
     "default-src 'self'",
     "base-uri 'self'",
     "object-src 'none'",
-    "script-src 'self' 'unsafe-inline'",
+    "script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' data: https://fonts.gstatic.com",
     "img-src 'self' data: blob: https:",
     "connect-src 'self' https:",
+    "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
     "form-action 'self'",
   ].join('; ');
 
@@ -66,7 +78,10 @@ export function createSecurityHeadersMiddleware(options: SecurityHeadersOptions)
 
     if (options.isProd) {
       res.setHeader('Content-Security-Policy', cspProd);
-      const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+      const rawProto = req.headers['x-forwarded-proto'];
+      const protoStr = typeof rawProto === 'string' ? rawProto : Array.isArray(rawProto) ? rawProto[rawProto.length - 1] : '';
+      const lastProto = protoStr.split(',').pop()?.trim().toLowerCase();
+      const isHttps = lastProto ? lastProto === 'https' : req.secure;
       if (isHttps) {
         res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
       }
@@ -94,15 +109,17 @@ export interface RateLimiterOptions {
   skip?: (req: Request) => boolean;
 }
 
+/**
+ * Resolves the client IP from Express's proxy-aware `req.ip` (ignoring raw
+ * client-controlled `x-forwarded-for` headers to prevent rate-limit/quota bypass).
+ */
+export function getTrustedClientIp(req: Request): string {
+  const candidate = (req.ip || req.socket?.remoteAddress || 'unknown').trim();
+  return (candidate || 'unknown').slice(0, 80);
+}
+
 function getClientKey(req: Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  const firstForwarded =
-    typeof forwarded === 'string'
-      ? forwarded.split(',')[0]?.trim()
-      : Array.isArray(forwarded)
-      ? forwarded[0]?.trim()
-      : undefined;
-  return (req.ip || firstForwarded || req.socket?.remoteAddress || 'unknown').slice(0, 80);
+  return getTrustedClientIp(req);
 }
 
 /**

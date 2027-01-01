@@ -10,6 +10,7 @@ interface ResearchHistoryPanelProps {
   onSelectBrief: (id: string) => void;
   onDeleteBrief: (id: string) => void;
   onClose?: () => void;
+  hideHeader?: boolean;
 }
 
 export function ResearchHistoryPanel({
@@ -19,6 +20,7 @@ export function ResearchHistoryPanel({
   onSelectBrief,
   onDeleteBrief,
   onClose,
+  hideHeader = false,
 }: ResearchHistoryPanelProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [savedOnly, setSavedOnly] = useState(false);
@@ -39,25 +41,34 @@ export function ResearchHistoryPanel({
   }, [briefs, searchTerm, savedOnly]);
 
   return (
-    <div className="flex flex-col h-full min-h-0 space-y-3">
-      <div className="flex items-center justify-between gap-2 px-1">
-        <div className="text-xs font-medium text-[var(--orbit-text-muted)]">
-          {t.research.recentBriefs} · <span className="font-mono tabular-nums">{briefs.length}</span>
+    <div
+      className={`flex flex-col h-full min-h-0 ${
+        hideHeader ? 'space-y-3' : 'rounded-2xl orbit-surface overflow-hidden'
+      }`}
+    >
+      {!hideHeader && (
+        <div className="px-4 py-3.5 border-b border-[var(--orbit-border)] flex items-center justify-between gap-2 shrink-0">
+          <div className="text-xs font-semibold text-[var(--orbit-text)] flex items-center gap-2">
+            <span>{t.research.recentBriefs}</span>
+            <span className="font-mono tabular-nums text-[var(--orbit-text-muted)] font-normal">
+              {briefs.length}
+            </span>
+          </div>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] hover:bg-[var(--orbit-hover)] cursor-pointer orbit-focus-ring"
+              aria-label={t.common.close}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center text-[var(--orbit-text-muted)] hover:text-[var(--orbit-text)] hover:bg-[var(--orbit-hover)] cursor-pointer orbit-focus-ring"
-            aria-label={t.common.close}
-          >
-            <X className="w-4 h-4" />
-          </button>
-        )}
-      </div>
+      )}
 
       {briefs.length > 0 && (
-        <div className="space-y-2.5">
+        <div className={`${hideHeader ? '' : 'px-3.5 pt-3 pb-3 border-b border-[var(--orbit-border)]'} space-y-2.5 shrink-0`}>
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-[var(--orbit-text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
             <input
@@ -65,7 +76,7 @@ export function ResearchHistoryPanel({
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder={t.research.historySearchPlaceholder}
-              className="w-full min-h-[40px] rounded-xl orbit-input ps-9 pe-8 text-xs"
+              className="w-full min-h-[38px] rounded-xl orbit-input ps-9 pe-8 text-xs"
             />
             {searchTerm && (
               <button
@@ -79,7 +90,7 @@ export function ResearchHistoryPanel({
             )}
           </div>
 
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl orbit-segmented w-full">
+          <div className="flex items-center gap-1 p-1 rounded-xl orbit-segmented w-full">
             <button
               type="button"
               onClick={() => setSavedOnly(false)}
@@ -106,13 +117,17 @@ export function ResearchHistoryPanel({
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto orbit-scrollbar space-y-2 pe-0.5">
+      <div
+        className={`flex-1 overflow-y-auto orbit-scrollbar divide-y divide-[var(--orbit-border)] ${
+          hideHeader ? 'rounded-xl border border-[var(--orbit-border)]' : ''
+        }`}
+      >
         {briefs.length === 0 ? (
-          <div className="p-4 rounded-2xl orbit-surface text-xs leading-relaxed text-[var(--orbit-text-muted)]">
+          <div className="p-5 text-xs leading-relaxed text-[var(--orbit-text-muted)]">
             {t.research.emptySub}
           </div>
         ) : filtered.length === 0 ? (
-          <div className="p-4 rounded-2xl orbit-surface text-xs text-[var(--orbit-text-muted)]">
+          <div className="p-5 text-xs text-[var(--orbit-text-muted)]">
             {t.research.historyEmptyFilter}
           </div>
         ) : (
@@ -121,24 +136,30 @@ export function ResearchHistoryPanel({
             return (
               <div
                 key={brief.id}
-                className={`p-3.5 rounded-xl border transition-colors flex items-start justify-between gap-2 ${
+                className={`relative px-4 py-3.5 transition-colors flex items-start justify-between gap-2 ${
                   selected
-                    ? 'bg-[var(--orbit-accent-tint)] border-[var(--orbit-accent)]'
-                    : 'bg-[var(--orbit-surface)] border-[var(--orbit-border)] hover:bg-[var(--orbit-hover)]'
+                    ? 'bg-[var(--orbit-accent-tint)]'
+                    : 'hover:bg-[var(--orbit-elevated)]'
                 }`}
               >
+                {selected && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute start-0 top-3 bottom-3 w-[3px] rounded-full bg-[var(--orbit-accent)]"
+                  />
+                )}
                 <button
                   type="button"
                   onClick={() => {
                     onSelectBrief(brief.id);
                     onClose?.();
                   }}
-                  className="flex-1 text-start min-w-0 cursor-pointer min-h-[40px]"
+                  className="flex-1 text-start min-w-0 cursor-pointer min-h-[40px] orbit-focus-ring rounded-md"
                 >
-                  <div className="text-sm font-medium text-[var(--orbit-text)] line-clamp-2 leading-snug">
+                  <div className="text-[13.5px] font-medium text-[var(--orbit-text)] line-clamp-2 leading-snug">
                     {brief.query}
                   </div>
-                  <div className="mt-1.5 text-xs text-[var(--orbit-text-muted)] flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                  <div className="mt-1.5 text-[11.5px] text-[var(--orbit-text-muted)] flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                     <span>{t.research.scopes[brief.scope]}</span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">
@@ -164,7 +185,7 @@ export function ResearchHistoryPanel({
                 <button
                   type="button"
                   onClick={() => onDeleteBrief(brief.id)}
-                  className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-[var(--orbit-text-muted)] hover:text-[var(--orbit-danger)] hover:bg-[var(--orbit-hover)] shrink-0 cursor-pointer"
+                  className="min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center text-[var(--orbit-text-muted)] hover:text-[var(--orbit-danger)] hover:bg-[var(--orbit-hover)] shrink-0 cursor-pointer orbit-focus-ring"
                   aria-label={t.common.delete}
                 >
                   <Trash2 className="w-3.5 h-3.5" />

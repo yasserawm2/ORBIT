@@ -3,7 +3,7 @@ import { GoogleGenAI } from '@google/genai';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { SERVER_CONFIG } from './server/config.ts';
+import { SERVER_CONFIG, evaluateProductionEnvReadiness } from './server/config.ts';
 import { runtimeState } from './server/runtimeState.ts';
 import {
   createRateLimiter,
@@ -86,14 +86,27 @@ import {
 } from './server/sourceRelevance.ts';
 import {
   buildChatSdkOptions,
+  classifyGeminiError,
   createRequestDeadline,
   executeChatStreamWithDeadline,
+  executeGeminiJsonWithDeadline,
   getChatDeadlineMs,
   inspectGeminiError,
+  isPrimaryCooldownErrorCode,
   resolveTimeoutConfig,
   type ErrorDiagnostics,
   type StreamEventLike,
 } from './server/geminiExecution.ts';
+import {
+  createAuthAndQuotaController,
+  createOriginGuard,
+  getGuestCookieSecret,
+} from './server/authAndQuota.ts';
+import { createRequestTrace, logStructuredEvent } from './server/telemetry.ts';
+import {
+  UpstashRedisStateStore,
+  createAsyncStateStoreFromEnv,
+} from './server/upstashRedisStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -125,10 +138,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 // Thin delegates over shared runtimeState (tracks transient 429/primary cooldowns)
 function isCooldownActive(): boolean {
   return runtimeState.isCooldownActive();
-}
-
-function isPrimaryCooldownActive(): boolean {
-  return runtimeState.isPrimaryCooldownActive();
 }
 
 function getCandidateModels(): string[] {
@@ -166,23 +175,31 @@ function logUpstreamError(
   );
 }
 
+let cachedGeminiClient: GoogleGenAI | null = null;
+let cachedGeminiApiKey: string | null = null;
+
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || !apiKey.trim()) {
+  const rawKey = process.env.GEMINI_API_KEY;
+  const trimmedKey = rawKey?.trim() ?? '';
+  if (!trimmedKey) {
     const err = new Error('MISSING_API_KEY');
     (err as Error & { status?: number }).status = 500;
     throw err;
   }
-  return new GoogleGenAI({
-    apiKey: apiKey.trim(),
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
+  if (!cachedGeminiClient || cachedGeminiApiKey !== trimmedKey) {
+    cachedGeminiClient = new GoogleGenAI({
+      apiKey: trimmedKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+    cachedGeminiApiKey = trimmedKey;
+  }
+  return cachedGeminiClient;
 }
 
 // Fail fast on 429 (excluded from retry_codes) so quota errors surface
 // immediately as RATE_LIMIT instead of stalling ~32.5s and masquerading as
 // NETWORK_ERROR, while still giving transient 5xx spikes (e.g. 503) one fast retry.
-const NO_RETRY_OPTIONS = (timeoutMs: number) => ({
+const NO_RETRY_OPTIONS = (timeoutMs: number, signal?: AbortSignal) => ({
   retries: {
     strategy: 'attempt-count-backoff' as const,
     backoff: {
@@ -196,9 +213,10 @@ const NO_RETRY_OPTIONS = (timeoutMs: number) => ({
   },
   retry_codes: ['500', '502', '503', '504'],
   timeout_ms: timeoutMs,
+  ...(signal ? { fetch_options: { signal } } : {}),
 });
 
-const RESEARCH_RETRY_OPTIONS = (timeoutMs: number, maxRetries: number) => ({
+const RESEARCH_RETRY_OPTIONS = (timeoutMs: number, maxRetries: number, signal?: AbortSignal) => ({
   retries: {
     strategy: 'attempt-count-backoff' as const,
     backoff: {
@@ -212,127 +230,25 @@ const RESEARCH_RETRY_OPTIONS = (timeoutMs: number, maxRetries: number) => ({
   },
   retry_codes: ['500', '502', '503', '504'],
   timeout_ms: timeoutMs,
+  ...(signal ? { fetch_options: { signal } } : {}),
 });
 
-function formatError(err: unknown, language: Language): {
+function formatError(
+  err: unknown,
+  language: Language,
+  modelName?: string | null
+): {
   status: number;
   message: string;
   code: string;
+  retryable: boolean;
   shouldFallback: boolean;
+  retryAfterMs: number | null;
 } {
-  const raw = err instanceof Error ? err.message : String(err);
-  const statusProp = extractErrorStatus(err);
-
-  const isAr = language === 'ar';
-
-  if (raw === 'COOLDOWN_429' || statusProp === 429 || /RESOURCE_EXHAUSTED|quota|rate limit/i.test(raw)) {
-    return {
-      status: 429,
-      code: 'RATE_LIMIT',
-      shouldFallback: true,
-      message: isAr
-        ? 'تم تجاوز حصة Gemini API مؤقتاً (429). يعمل الوضع التجريبي الاحتياطي الآن، وسيعود ORBIT تلقائياً إلى Gemini فور توفر الحصة.'
-        : 'Gemini API quota or rate limit reached (429). Demo Mode is responding for now, and ORBIT will automatically switch back to Gemini once available.',
-    };
-  }
-
-  if (raw === 'MISSING_API_KEY') {
-    return {
-      status: 500,
-      code: 'MISSING_API_KEY',
-      shouldFallback: true,
-      message: isAr
-        ? 'مفتاح Gemini API غير مُعدّ حالياً. يعمل الوضع التجريبي الاحتياطي مؤقتاً حتى يتم إعداد المفتاح في Settings > Secrets.'
-        : 'GEMINI_API_KEY is not configured. Demo Mode is active temporarily until the key is set in Settings > Secrets.',
-    };
-  }
-
-  if (statusProp === 401 || statusProp === 403 || /PERMISSION_DENIED|API_KEY_INVALID|invalid api key/i.test(raw)) {
-    return {
-      status: statusProp === 403 ? 403 : 400,
-      code: 'AUTH_ERROR',
-      shouldFallback: true,
-      message: isAr
-        ? 'تعذّر التحقق من مفتاح Gemini API. يعمل الوضع التجريبي الاحتياطي مؤقتاً؛ يرجى مراجعة المفتاح في Settings > Secrets.'
-        : 'Unable to authenticate with Gemini API. Demo Mode is active temporarily; please verify your key in Settings > Secrets.',
-    };
-  }
-
-  if (statusProp === 404 || /NOT_FOUND|model.*not found/i.test(raw)) {
-    return {
-      status: 404,
-      code: 'MODEL_NOT_FOUND',
-      shouldFallback: true,
-      message: isAr
-        ? `النموذج (${MODEL_ID}) غير متاح حالياً. يعمل الوضع التجريبي الاحتياطي مؤقتاً.`
-        : `The model (${MODEL_ID}) is currently unavailable. Demo Mode is active temporarily.`,
-    };
-  }
-
-  const diag = inspectGeminiError(err);
-
-  if (diag.isContinuationTimeout) {
-    return {
-      status: 504,
-      code: 'CONTINUATION_TIMEOUT',
-      shouldFallback: true,
-      message: isAr
-        ? 'استغرقت استجابة Gemini الممتدة وقتاً أطول من الحد الزمني المسموح قبل اكتمالها. تم تفعيل الوضع التجريبي الاحتياطي مؤقتاً؛ يمكنك إعادة المحاولة أو تقسيم السؤال.'
-        : 'Gemini reached the overall response deadline before automatic continuation finished. Demo Mode is active temporarily; please retry or break the request into smaller parts.',
-    };
-  }
-
-  if (diag.isContinuationInterrupted) {
-    return {
-      status: 504,
-      code: 'CONTINUATION_INTERRUPTED',
-      shouldFallback: true,
-      message: isAr
-        ? 'انقطع استكمال استجابة Gemini أثناء التوليد. يرجى إعادة المحاولة لإكمال الإجابة.'
-        : 'Gemini stream continuation was interrupted before completion. Please retry to finish the response.',
-    };
-  }
-
-  if (diag.isAbort) {
-    return {
-      status: 499,
-      code: 'CLIENT_ABORTED',
-      shouldFallback: false,
-      message: isAr ? 'تم إيقاف التوليد.' : 'Generation stopped.',
-    };
-  }
-
-  if (diag.isTimeout || /timeout|ETIMEDOUT/i.test(raw)) {
-    return {
-      status: 504,
-      code: 'TIMEOUT',
-      shouldFallback: true,
-      message: isAr
-        ? 'استغرقت استجابة Gemini وقتاً أطول من المعتاد. تم تفعيل الوضع التجريبي الاحتياطي مؤقتاً وسيعود ORBIT للاتصال تلقائياً.'
-        : 'Gemini took longer than expected to respond. Demo Mode is active temporarily and will automatically retry on your next request.',
-    };
-  }
-
-  if (/ECONNRESET|fetch failed|ECONNREFUSED|ENOTFOUND|network/i.test(raw)) {
-    return {
-      status: 504,
-      code: 'NETWORK_ERROR',
-      shouldFallback: true,
-      message: isAr
-        ? 'تعذّر الاتصال بخدمة Gemini مؤقتاً. يعمل الوضع التجريبي الاحتياطي الآن، وسيعود الاتصال تلقائياً عند توفر الخدمة.'
-        : 'Unable to reach Gemini right now. Demo Mode is active temporarily and will automatically reconnect when available.',
-    };
-  }
-
-  return {
-    status: statusProp && statusProp >= 400 && statusProp < 600 ? statusProp : 500,
-    code: 'UPSTREAM_ERROR',
-    shouldFallback: true,
-    message: isAr
-      ? 'الخدمة غير متاحة مؤقتاً. تم تفعيل الوضع التجريبي الاحتياطي وسيعود ORBIT تلقائياً إلى Gemini عند الاستقرار.'
-      : 'Gemini is temporarily unavailable. Demo Mode is responding for now and will automatically return to Gemini.',
-  };
+  return classifyGeminiError(err, language, modelName);
 }
+
+
 
 function detectArabic(text: string, fallback: Language): Language {
   if (/[\u0600-\u06FF]/.test(text)) return 'ar';
@@ -2718,7 +2634,7 @@ function buildFallbackFocusPlan(openTasks: OpenTaskInput[], language: Language):
 async function streamFallbackText(
   res: express.Response,
   text: string,
-  meta: { reason: string; message: string },
+  meta: { reason: string; message: string; requestId?: string },
   isAborted: () => boolean
 ): Promise<void> {
   res.write(
@@ -2727,6 +2643,7 @@ async function streamFallbackText(
       source: 'demo',
       reason: meta.reason,
       message: meta.message,
+      ...(meta.requestId ? { requestId: meta.requestId } : {}),
     })}\n\n`
   );
 
@@ -2737,11 +2654,17 @@ async function streamFallbackText(
     if (chunk) {
       res.write(`data: ${JSON.stringify({ type: 'delta', text: chunk })}\n\n`);
     }
-    await new Promise((r) => setTimeout(r, 18));
+    await new Promise((r) => setTimeout(r, 12));
   }
 
   if (!isAborted()) {
-    res.write(`data: ${JSON.stringify({ type: 'done', source: 'demo' })}\n\n`);
+    res.write(
+      `data: ${JSON.stringify({
+        type: 'done',
+        source: 'demo',
+        ...(meta.requestId ? { requestId: meta.requestId } : {}),
+      })}\n\n`
+    );
     res.end();
   }
 }
@@ -2827,15 +2750,46 @@ async function startServer() {
     keyPrefix: 'focus',
   });
 
+  const originGuard = createOriginGuard({ isProd: SERVER_CONFIG.isProd });
+  const asyncStoreBundle = createAsyncStateStoreFromEnv(process.env, SERVER_CONFIG.quotas.maxTrackedKeys);
+  const authAndQuota = createAuthAndQuotaController({
+    firebaseProjectId: SERVER_CONFIG.firebaseProjectId,
+    requireAuthForAi: SERVER_CONFIG.requireAuthForAi,
+    isProd: SERVER_CONFIG.isProd,
+    guestCookieSecret: getGuestCookieSecret(),
+    quotas: SERVER_CONFIG.quotas,
+    asyncStateStore: asyncStoreBundle.info.isDistributed ? asyncStoreBundle.store : undefined,
+  });
+
   app.use('/api', globalApiLimiter);
-  registerHealthRoute(app);
+  registerHealthRoute(app, {
+    scalabilityInfo: asyncStoreBundle.info,
+    getStoreStatus: () =>
+      asyncStoreBundle.store instanceof UpstashRedisStateStore
+        ? asyncStoreBundle.store.getHealthStatus()
+        : null,
+  });
   registerRuntimeConfigRoute(app);
 
-  app.post('/api/ai/chat', chatLimiter, async (req, res) => {
+  app.post(
+    '/api/ai/chat',
+    originGuard,
+    authAndQuota.middleware('chat'),
+    chatLimiter,
+    async (req, res) => {
+    const trace = createRequestTrace('/api/ai/chat');
+    res.setHeader('X-Request-Id', trace.requestId);
+
+    const stopValidate = trace.startTimer();
     const validated = validateChatRequest(req.body, SERVER_CONFIG);
+    trace.markStage('validateMs', stopValidate());
     if (!validated.ok) {
+      trace.setFailureCode(validated.code);
+      trace.setProviderStatus(validated.status);
+      trace.finish('error');
       res.status(validated.status).json({
         code: validated.code,
+        requestId: trace.requestId,
         message: validated.message,
       });
       return;
@@ -2844,9 +2798,18 @@ async function startServer() {
 
     let aborted = false;
     const clientAbortController = new AbortController();
+    let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
+    const clearKeepalive = () => {
+      if (keepaliveTimer) {
+        clearInterval(keepaliveTimer);
+        keepaliveTimer = null;
+      }
+    };
+
     res.on('close', () => {
       if (!res.writableEnded) {
         aborted = true;
+        clearKeepalive();
         if (!clientAbortController.signal.aborted) {
           clientAbortController.abort(new Error('CLIENT_ABORTED'));
         }
@@ -2858,33 +2821,67 @@ async function startServer() {
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
+    // Emit an immediate SSE frame so proxies/browsers confirm the live stream right away.
+    res.write(`data: ${JSON.stringify({ type: 'start', requestId: trace.requestId })}\n\n`);
 
     if (isCooldownActive()) {
       const formatted = formatError(new Error('COOLDOWN_429'), language);
       const fallbackText = buildFallbackChatReply(lastUserPrompt, mode, language, attachedFile, workspaceFiles);
-      await streamFallbackText(res, fallbackText, { reason: formatted.code, message: formatted.message }, () => aborted);
+      trace.setFailureCode(formatted.code);
+      trace.setProviderStatus(429);
+      trace.markStage('ttftMs');
+      await streamFallbackText(
+        res,
+        fallbackText,
+        { reason: formatted.code, message: formatted.message, requestId: trace.requestId },
+        () => aborted
+      );
+      trace.finish(aborted ? 'aborted' : 'cooldown');
       return;
     }
 
+    keepaliveTimer = setInterval(() => {
+      if (aborted || res.writableEnded) {
+        clearKeepalive();
+        return;
+      }
+      res.write(': keepalive\n\n');
+    }, 10_000);
+
     let emittedText = false;
     let lastErr: unknown = null;
+    let lastAttemptedModel: string | null = null;
     const chatDeadline = createRequestDeadline(getChatDeadlineMs(mode, TIMEOUT_CONFIG));
+    const primaryCapMs =
+      mode === 'general' ? TIMEOUT_CONFIG.primaryModelCapMs : TIMEOUT_CONFIG.primaryDeepModelCapMs;
+
     try {
+      const stopInit = trace.startTimer();
       const ai = getGeminiClient();
+      trace.markStage('providerInitMs', stopInit());
+
+      const stopContext = trace.startTimer();
       const inputSteps = messages.map((msg) => ({
         type: msg.role === 'user' ? ('user_input' as const) : ('model_output' as const),
         content: [{ type: 'text' as const, text: msg.content }],
       }));
       const systemInstruction = buildSystemInstruction(mode, language, attachedFile, workspaceFiles);
       const candidates = getCandidateModels();
+      trace.markStage('contextMs', stopContext());
 
       const execResult = await executeChatStreamWithDeadline({
         candidates,
         primaryModel: MODEL_ID,
         deadline: chatDeadline,
         config: TIMEOUT_CONFIG,
+        primaryCapMs,
         clientAbortSignal: clientAbortController.signal,
         isClientAborted: () => aborted,
+        onAttempt: (model, _idx, isFallback) => {
+          lastAttemptedModel = model;
+          trace.setModel(model);
+          if (isFallback) trace.incrementFallback();
+        },
         createStream: async ({ model, timeoutMs, signal, maxRetries, continuationToken }) => {
           const params: Record<string, unknown> = {
             model,
@@ -2900,38 +2897,57 @@ async function startServer() {
           if (continuationToken) {
             params.continuation_token = continuationToken;
           }
+          const stopConnect = trace.startTimer();
           const stream = await ai.interactions.create(
             params as unknown as Parameters<typeof ai.interactions.create>[0],
             buildChatSdkOptions(timeoutMs, signal, maxRetries) as unknown as Parameters<
               typeof ai.interactions.create
             >[1]
           );
+          trace.markStage('upstreamConnectMs', stopConnect());
           return stream as AsyncIterable<StreamEventLike>;
         },
-        classifyErrorCode: (err) => formatError(err, language).code,
+        classifyErrorCode: (err) => formatError(err, language, lastAttemptedModel).code,
         onTextDelta: (text, model, isFirst) => {
           if (isFirst) {
+            clearKeepalive();
+            trace.setModel(model);
+            trace.setProviderStatus(200);
+            trace.markStage('ttftMs');
             runtimeState.recordSuccess(model);
-            res.write(`data: ${JSON.stringify({ type: 'meta', source: 'gemini', model })}\n\n`);
+            res.write(
+              `data: ${JSON.stringify({
+                type: 'meta',
+                source: 'gemini',
+                model,
+                requestId: trace.requestId,
+              })}\n\n`
+            );
           }
           emittedText = true;
           res.write(`data: ${JSON.stringify({ type: 'delta', text })}\n\n`);
         },
         onModelError: (model, err, diagnostics, hopCount) => {
+          const formatted = formatError(err, language, model);
+          trace.setFailureCode(formatted.code);
+          trace.setProviderStatus(extractErrorStatus(err) ?? formatted.status);
           logUpstreamError('/api/ai/chat', model, err, {
             diagnostics,
             hopCount,
             elapsedMs: chatDeadline.elapsedMs(),
           });
         },
-        onPrimaryCooldown: () => {
-          runtimeState.triggerPrimaryCooldown();
+        onPrimaryCooldown: (errCode) => {
+          runtimeState.triggerPrimaryCooldown(errCode);
         },
       });
 
+      clearKeepalive();
       emittedText = execResult.emittedText;
       lastErr = execResult.lastError;
       if (execResult.aborted || aborted) {
+        trace.setFailureCode('CLIENT_ABORTED');
+        trace.finish('aborted');
         return;
       }
 
@@ -2939,41 +2955,69 @@ async function startServer() {
         const fallbackText = buildFallbackChatReply(lastUserPrompt, mode, language, attachedFile, workspaceFiles);
         runtimeState.lastFallbackCode = 'EMPTY_RESPONSE';
         runtimeState.lastErrorStatus = extractErrorStatus(lastErr);
+        trace.setFailureCode('EMPTY_RESPONSE');
+        trace.markStage('ttftMs');
         await streamFallbackText(
           res,
           fallbackText,
           {
             reason: 'EMPTY_RESPONSE',
+            requestId: trace.requestId,
             message:
               language === 'ar'
-                ? 'لم يُرجع Gemini نصاً لهذا الطلب. تم عرض رد تجريبي احتياطي وسيعود التطبيق تلقائياً للخدمة المباشرة.'
-                : 'Gemini returned an empty response. Showing a Demo Mode reply while keeping automatic live retries active.',
+                ? 'لم تُرجع الخدمة نصاً لهذا الطلب. تم عرض رد تجريبي احتياطي وسيعود التطبيق تلقائياً للخدمة المباشرة.'
+                : 'The AI service returned an empty response. Showing a Demo Mode reply while keeping automatic live retries active.',
           },
           () => aborted
         );
+        trace.finish(aborted ? 'aborted' : 'fallback_demo');
         return;
       }
 
-      res.write(`data: ${JSON.stringify({ type: 'done', source: 'gemini', model: runtimeState.lastModelUsed })}\n\n`);
+      trace.setFailureCode(null);
+      res.write(
+        `data: ${JSON.stringify({
+          type: 'done',
+          source: 'gemini',
+          model: execResult.usedModel ?? runtimeState.lastModelUsed,
+          requestId: trace.requestId,
+        })}\n\n`
+      );
       res.end();
+      trace.finish('live');
     } catch (err) {
-      if (aborted) return;
-      const formatted = formatError(err, language);
-      if (formatted.code === 'CLIENT_ABORTED') return;
+      clearKeepalive();
+      if (aborted) {
+        trace.setFailureCode('CLIENT_ABORTED');
+        trace.finish('aborted');
+        return;
+      }
+      const formatted = formatError(err, language, lastAttemptedModel);
+      if (formatted.code === 'CLIENT_ABORTED') {
+        trace.setFailureCode('CLIENT_ABORTED');
+        trace.finish('aborted');
+        return;
+      }
       runtimeState.lastFallbackCode = formatted.code;
       runtimeState.lastErrorStatus = extractErrorStatus(err) ?? formatted.status;
-      if (formatted.code === 'RATE_LIMIT') {
-        runtimeState.triggerRateLimitCooldown();
+      trace.setFailureCode(formatted.code);
+      trace.setProviderStatus(extractErrorStatus(err) ?? formatted.status);
+      if (formatted.code === 'RATE_LIMIT' || formatted.code === 'QUOTA_EXHAUSTED') {
+        runtimeState.triggerRateLimitCooldown(
+          formatted.code === 'QUOTA_EXHAUSTED' ? Math.max(formatted.retryAfterMs ?? 0, 60_000) : formatted.retryAfterMs
+        );
       }
 
       if (!emittedText && formatted.shouldFallback) {
         const fallbackText = buildFallbackChatReply(lastUserPrompt, mode, language, attachedFile, workspaceFiles);
+        trace.markStage('ttftMs');
         await streamFallbackText(
           res,
           fallbackText,
-          { reason: formatted.code, message: formatted.message },
+          { reason: formatted.code, message: formatted.message, requestId: trace.requestId },
           () => aborted
         );
+        trace.finish(aborted ? 'aborted' : 'fallback_demo');
         return;
       }
 
@@ -2982,49 +3026,94 @@ async function startServer() {
           type: 'error',
           code: formatted.code,
           status: formatted.status,
+          retryable: formatted.retryable,
+          requestId: trace.requestId,
           message: formatted.message,
         })}\n\n`
       );
       res.end();
+      trace.finish('error');
     }
   });
 
-  app.post('/api/ai/research', researchLimiter, async (req, res) => {
+  app.post(
+    '/api/ai/research',
+    originGuard,
+    authAndQuota.middleware('research'),
+    researchLimiter,
+    async (req, res) => {
+    const trace = createRequestTrace('/api/ai/research');
+    res.setHeader('X-Request-Id', trace.requestId);
+
+    const stopValidate = trace.startTimer();
     const validated = validateResearchRequest(req.body, SERVER_CONFIG);
+    trace.markStage('validateMs', stopValidate());
     if (!validated.ok) {
+      trace.setFailureCode(validated.code);
+      trace.setProviderStatus(validated.status);
+      trace.finish('error');
       res.status(validated.status).json({
         code: validated.code,
+        requestId: trace.requestId,
         message: validated.message,
       });
       return;
     }
     const { language, query, scope, depth } = validated.data;
 
+    let aborted = false;
+    const clientAbortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        aborted = true;
+        if (!clientAbortController.signal.aborted) {
+          clientAbortController.abort(new Error('CLIENT_ABORTED'));
+        }
+      }
+    });
+
     if (isCooldownActive()) {
+      const waitSec = Math.max(1, Math.ceil(runtimeState.getCooldownRemainingMs() / 1000));
+      res.setHeader('Retry-After', String(waitSec));
       const waitMsg =
         language === 'ar'
-          ? 'تم تجاوز حصة Gemini API مؤقتاً (429). يرجى الانتظار بضع ثوانٍ ثم إعادة المحاولة لتوليد بحث فعلي.'
-          : 'Gemini API quota or rate limit reached (429). Please wait a few seconds and retry to generate a real research report.';
+          ? `تم الوصول إلى حد طلبات الخدمة مؤقتاً (429). يرجى الانتظار ${waitSec} ثانية ثم إعادة المحاولة لتوليد بحث فعلي.`
+          : `AI service rate limit reached (429). Please wait ${waitSec}s and retry to generate a real research report.`;
+      trace.setFailureCode('RATE_LIMIT');
+      trace.setProviderStatus(429);
+      trace.finish('cooldown');
       res.status(429).json({
         code: 'RATE_LIMIT',
         retryable: true,
+        retryAfterSec: waitSec,
+        requestId: trace.requestId,
         message: waitMsg,
       });
       return;
     }
 
     const replyInArabic = language === 'ar' || /[\u0600-\u06FF]/.test(query);
+    let lastAttemptedResearchModel: string | null = null;
 
     try {
+      const stopInit = trace.startTimer();
       const ai = getGeminiClient();
+      trace.markStage('providerInitMs', stopInit());
 
       // Retrieve real, verified publication metadata & URLs across domain-appropriate providers (zero-cost, never fabricated)
+      const stopContext = trace.startTimer();
       const {
         sources: verifiedSources,
         diagnostics: retrievalDiagnostics,
         dateRange,
         queryProfile,
       } = await retrieveVerifiedSourcesCached(query, scope, depth, replyInArabic);
+      trace.markStage('contextMs', stopContext());
+      if (aborted) {
+        trace.setFailureCode('CLIENT_ABORTED');
+        trace.finish('aborted');
+        return;
+      }
       const isHistoricalQuery = dateRange.isHistorical;
       const sourceContextBlock =
         verifiedSources.length > 0
@@ -3139,117 +3228,128 @@ Verified Public References (metadata fetched live from academic & institutional 
 ${sourceContextBlock}`;
 
       // Prefer the responsive model first for structured research JSON so requests finish
-      // in ~2-8s instead of stalling on a 28-34s upstream timeout; keep MODEL_ID as backup.
-      const candidates = [FALLBACK_MODEL_ID, MODEL_ID];
-      let parsed: Record<string, unknown> | null = null;
-      let usedModel = FALLBACK_MODEL_ID;
-      let lastModelErr: unknown = null;
+      // in ~2-8s instead of stalling on a 28-34s upstream timeout; keep MODEL_ID as a
+      // tightly-capped backup even during Chat primary timeouts unless it returned 503/404 itself.
+      const candidates = runtimeState.getResearchCandidateModels();
 
       const researchDeadline = createRequestDeadline(
         isDeep ? TIMEOUT_CONFIG.deepResearchTimeoutMs : TIMEOUT_CONFIG.researchTimeoutMs
       );
 
-      for (const candidateModel of candidates) {
-        if (candidateModel === MODEL_ID && isPrimaryCooldownActive()) {
-          continue;
-        }
-        if (researchDeadline.isExpired()) {
-          const timeoutErr = new Error(
-            `interactions.create() timed out after ${researchDeadline.totalTimeoutMs} ms before automatic continuation finished.`
-          );
-          timeoutErr.name = 'ContinuationTimeoutError';
-          lastModelErr = timeoutErr;
-          break;
-        }
-        try {
+      const execResearch = await executeGeminiJsonWithDeadline({
+        candidates,
+        primaryModel: candidates[0] ?? FALLBACK_MODEL_ID,
+        deadline: researchDeadline,
+        minFallbackBudgetMs: TIMEOUT_CONFIG.minFallbackBudgetMs,
+        primaryCapMs: isDeep ? TIMEOUT_CONFIG.deepResearchTimeoutMs * 0.65 : TIMEOUT_CONFIG.researchTimeoutMs * 0.65,
+        clientAbortSignal: clientAbortController.signal,
+        isClientAborted: () => aborted,
+        classifyErrorCode: (err) => formatError(err, language, lastAttemptedResearchModel).code,
+        onAttempt: (model, _idx, isFallback) => {
+          lastAttemptedResearchModel = model;
+          trace.setModel(model);
+          if (isFallback) trace.incrementFallback();
+        },
+        onModelError: (model, err, errCode) => {
+          const classified = formatError(err, language, model);
+          trace.setFailureCode(errCode);
+          trace.setProviderStatus(extractErrorStatus(err) ?? classified.status);
+          logUpstreamError('/api/ai/research', model, err);
+          if (
+            errCode === 'SERVICE_UNAVAILABLE' ||
+            errCode === 'RATE_LIMIT' ||
+            errCode === 'QUOTA_EXHAUSTED' ||
+            errCode === 'MODEL_NOT_FOUND'
+          ) {
+            runtimeState.triggerModelCooldown(model, errCode, classified.retryAfterMs);
+          }
+          if (model === MODEL_ID && isPrimaryCooldownErrorCode(errCode)) {
+            runtimeState.triggerPrimaryCooldown(errCode);
+          }
+        },
+        invokeModel: async ({ model, timeoutMs, signal }) => {
           const thinkingLevel = isDeep ? 'medium' : 'low';
-          const perModelCap =
-            candidateModel === MODEL_ID
-              ? Math.floor(researchDeadline.totalTimeoutMs * TIMEOUT_CONFIG.primaryModelTimeoutRatio)
-              : undefined;
-          const perModelTimeout = researchDeadline.hopTimeoutMs(perModelCap);
           const retryOpts =
-            candidateModel === FALLBACK_MODEL_ID
-              ? RESEARCH_RETRY_OPTIONS(perModelTimeout, 1)
-              : NO_RETRY_OPTIONS(perModelTimeout);
-          const interaction = await withTimeout(
-            ai.interactions.create(
-              {
-                model: candidateModel,
-                input: researchPrompt,
-                system_instruction:
-                  'You are ORBIT Research, an authoritative analytical research engine. Always produce original, concrete, well-structured research reports grounded in real facts and the provided references in strict JSON matching the requested schema. Never echo the user prompt as the answer and never invent citations or URLs.',
-                generation_config: {
-                  thinking_level: thinkingLevel,
-                },
-                response_format: {
-                  type: 'text',
-                  mime_type: 'application/json',
-                  schema: {
-                    type: 'object',
-                    properties: {
-                      summary: {
-                        type: 'string',
-                        description: isDeep
-                          ? 'Two comprehensive overview paragraphs (6-8 sentences).'
-                          : 'One concise overview paragraph (2-3 sentences).',
-                      },
-                      analysis: {
-                        type: 'string',
-                        description: isDeep
-                          ? 'Detailed multi-paragraph analytical synthesis covering mechanisms, risks, counterarguments, and implications.'
-                          : 'Focused 3-4 sentence analytical interpretation.',
-                      },
-                      findings: {
-                        type: 'array',
-                        items: { type: 'string' },
-                        description: isDeep
-                          ? '6 to 8 specific, concrete key findings.'
-                          : 'Exactly 3 crisp key findings.',
-                      },
-                      comparison: {
-                        type: 'array',
-                        items: {
-                          type: 'object',
-                          properties: {
-                            dimension: { type: 'string' },
-                            primaryOption: { type: 'string' },
-                            alternativeOption: { type: 'string' },
-                            note: { type: 'string' },
-                          },
-                          required: ['dimension', 'primaryOption', 'alternativeOption', 'note'],
-                        },
-                        description: isDeep ? '4 to 5 comparative rows.' : '2 concise comparative rows.',
-                      },
-                      followUps: {
-                        type: 'array',
-                        items: { type: 'string' },
-                        description: isDeep ? '4 to 5 follow-up research questions.' : '2 follow-up research questions.',
-                      },
-                      sourceNotes: {
-                        type: 'array',
-                        items: {
-                          type: 'object',
-                          properties: {
-                            index: { type: 'integer' },
-                            relevant: { type: 'boolean' },
-                            foundational: { type: 'boolean' },
-                            relevance: { type: 'string' },
-                          },
-                          required: ['index', 'relevant', 'relevance'],
-                        },
-                        description: 'Mark whether each provided reference is genuinely relevant, whether an older pre-2022 work is foundational, and add a short relevance note.',
-                      },
-                    },
-                    required: ['summary', 'analysis', 'findings', 'comparison', 'followUps', 'sourceNotes'],
-                  },
-                },
-                store: false,
+            model === FALLBACK_MODEL_ID
+              ? RESEARCH_RETRY_OPTIONS(timeoutMs, 1, signal)
+              : NO_RETRY_OPTIONS(timeoutMs, signal);
+          const stopConnect = trace.startTimer();
+          const interaction = await ai.interactions.create(
+            {
+              model,
+              input: researchPrompt,
+              system_instruction:
+                'You are ORBIT Research, an authoritative analytical research engine. Always produce original, concrete, well-structured research reports grounded in real facts and the provided references in strict JSON matching the requested schema. Never echo the user prompt as the answer and never invent citations or URLs.',
+              generation_config: {
+                thinking_level: thinkingLevel,
               },
-              retryOpts
-            ),
-            perModelTimeout
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: {
+                  type: 'object',
+                  properties: {
+                    summary: {
+                      type: 'string',
+                      description: isDeep
+                        ? 'Two comprehensive overview paragraphs (6-8 sentences).'
+                        : 'One concise overview paragraph (2-3 sentences).',
+                    },
+                    analysis: {
+                      type: 'string',
+                      description: isDeep
+                        ? 'Detailed multi-paragraph analytical synthesis covering mechanisms, risks, counterarguments, and implications.'
+                        : 'Focused 3-4 sentence analytical interpretation.',
+                    },
+                    findings: {
+                      type: 'array',
+                      items: { type: 'string' },
+                      description: isDeep
+                        ? '6 to 8 specific, concrete key findings.'
+                        : 'Exactly 3 crisp key findings.',
+                    },
+                    comparison: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          dimension: { type: 'string' },
+                          primaryOption: { type: 'string' },
+                          alternativeOption: { type: 'string' },
+                          note: { type: 'string' },
+                        },
+                        required: ['dimension', 'primaryOption', 'alternativeOption', 'note'],
+                      },
+                      description: isDeep ? '4 to 5 comparative rows.' : '2 concise comparative rows.',
+                    },
+                    followUps: {
+                      type: 'array',
+                      items: { type: 'string' },
+                      description: isDeep ? '4 to 5 follow-up research questions.' : '2 follow-up research questions.',
+                    },
+                    sourceNotes: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          index: { type: 'integer' },
+                          relevant: { type: 'boolean' },
+                          foundational: { type: 'boolean' },
+                          relevance: { type: 'string' },
+                        },
+                        required: ['index', 'relevant', 'relevance'],
+                      },
+                      description: 'Mark whether each provided reference is genuinely relevant, whether an older pre-2022 work is foundational, and add a short relevance note.',
+                    },
+                  },
+                  required: ['summary', 'analysis', 'findings', 'comparison', 'followUps', 'sourceNotes'],
+                },
+              },
+              store: false,
+            },
+            retryOpts
           );
+          trace.markStage('upstreamConnectMs', stopConnect());
 
           const rawText = extractInteractionText(interaction);
           if (!rawText) throw new Error('EMPTY_RESPONSE');
@@ -3263,31 +3363,19 @@ ${sourceContextBlock}`;
           if (isEchoedOrWeakSummary(candidateSummary, query) || candidateFindings.length === 0) {
             throw new Error('ECHOED_RESPONSE');
           }
+          return candidateParsed;
+        },
+      });
 
-          parsed = candidateParsed;
-          usedModel = candidateModel;
-          break;
-        } catch (modelErr) {
-          lastModelErr = modelErr;
-          logUpstreamError('/api/ai/research', candidateModel, modelErr);
-          const errFormatted = formatError(modelErr, language);
-          if (
-            candidateModel === MODEL_ID &&
-            (errFormatted.code === 'RATE_LIMIT' ||
-              errFormatted.code === 'TIMEOUT' ||
-              errFormatted.code === 'UPSTREAM_ERROR')
-          ) {
-            runtimeState.triggerPrimaryCooldown();
-          }
-          if (candidateModel === FALLBACK_MODEL_ID) {
-            continue;
-          }
-          throw modelErr;
-        }
+      if (execResearch.aborted || aborted) {
+        trace.setFailureCode('CLIENT_ABORTED');
+        trace.finish('aborted');
+        return;
       }
-
+      const parsed = execResearch.value;
+      const usedModel = execResearch.usedModel ?? FALLBACK_MODEL_ID;
       if (!parsed) {
-        throw lastModelErr ?? new Error('EMPTY_RESPONSE');
+        throw new Error('EMPTY_RESPONSE');
       }
 
       // Attach ONLY verified, strictly relevant sources (1-based index matching inline [n] citations)
@@ -3576,10 +3664,15 @@ ${sourceContextBlock}`;
       }
 
       runtimeState.recordSuccess(usedModel);
+      trace.setModel(usedModel);
+      trace.setProviderStatus(200);
+      trace.setFailureCode(null);
+      trace.finish('live');
 
       res.json({
         source: 'gemini',
         model: usedModel,
+        requestId: trace.requestId,
         brief: {
           id: `brief-${randomUUID()}`,
           query,
@@ -3603,49 +3696,117 @@ ${sourceContextBlock}`;
         },
       });
     } catch (err) {
-      const formatted = formatError(err, language);
+      if (aborted) {
+        trace.setFailureCode('CLIENT_ABORTED');
+        trace.finish('aborted');
+        return;
+      }
+      const formatted = formatError(err, language, lastAttemptedResearchModel);
       runtimeState.lastFallbackCode = formatted.code;
       runtimeState.lastErrorStatus = extractErrorStatus(err) ?? formatted.status;
-      if (formatted.code === 'RATE_LIMIT') {
-        runtimeState.triggerRateLimitCooldown();
+      trace.setFailureCode(formatted.code);
+      trace.setProviderStatus(extractErrorStatus(err) ?? formatted.status);
+      let retryAfterSec: number | undefined;
+      if (formatted.code === 'RATE_LIMIT' || formatted.code === 'QUOTA_EXHAUSTED') {
+        const cooldownMs =
+          formatted.code === 'QUOTA_EXHAUSTED'
+            ? Math.max(formatted.retryAfterMs ?? 0, 60_000)
+            : formatted.retryAfterMs;
+        runtimeState.triggerRateLimitCooldown(cooldownMs);
+        retryAfterSec = Math.max(1, Math.ceil((cooldownMs ?? SERVER_CONFIG.rateLimitCooldownMs) / 1000));
+        res.setHeader('Retry-After', String(retryAfterSec));
+      } else if (formatted.code === 'SERVICE_UNAVAILABLE') {
+        const cooldownMs = Math.min(Math.max(formatted.retryAfterMs ?? 15_000, 5_000), 120_000);
+        retryAfterSec = Math.max(1, Math.ceil(cooldownMs / 1000));
+        res.setHeader('Retry-After', String(retryAfterSec));
       }
 
-      const status = formatted.code === 'RATE_LIMIT' ? 429 : 503;
+      const status =
+        formatted.code === 'RATE_LIMIT' || formatted.code === 'QUOTA_EXHAUSTED'
+          ? 429
+          : formatted.code === 'TIMEOUT' || formatted.code === 'CONTINUATION_TIMEOUT' || formatted.code === 'GATEWAY_TIMEOUT'
+          ? 504
+          : formatted.code === 'BAD_GATEWAY' || formatted.code === 'INVALID_RESPONSE' || formatted.code === 'EMPTY_RESPONSE'
+          ? 502
+          : 503;
+
       const errorMessage =
-        formatted.code === 'RATE_LIMIT'
+        formatted.code === 'QUOTA_EXHAUSTED'
           ? language === 'ar'
-            ? 'تم تجاوز حصة Gemini API مؤقتاً (429). لم يتم إنشاء تقرير مزيّف — يرجى الانتظار قليلاً ثم إعادة المحاولة.'
-            : 'Gemini API quota or rate limit was reached (429). No placeholder report was generated — please wait briefly and retry.'
-          : formatted.code === 'MISSING_API_KEY'
+            ? 'تم استنفاد حصة خدمة الذكاء الاصطناعي حالياً. لم يتم إنشاء تقرير مزيّف — يرجى المحاولة لاحقاً عند تجدد الحصة.'
+            : 'AI service quota is currently exhausted. No placeholder report was generated — please try again once quota resets.'
+          : formatted.code === 'RATE_LIMIT'
           ? language === 'ar'
-            ? 'مفتاح Gemini API غير مُعدّ في Settings > Secrets. يرجى إعداده لتشغيل البحث الفعلي.'
-            : 'GEMINI_API_KEY is not configured in Settings > Secrets. Add it to run real AI research.'
+            ? 'تم الوصول إلى حد الطلبات المؤقت (429). لم يتم إنشاء تقرير مزيّف — يرجى الانتظار قليلاً ثم إعادة المحاولة.'
+            : 'Temporary AI rate limit reached (429). No placeholder report was generated — please wait briefly and retry.'
+          : formatted.code === 'MISSING_API_KEY' || formatted.code === 'AUTH_ERROR'
+          ? language === 'ar'
+            ? 'خدمة الذكاء الاصطناعي غير متاحة حالياً بسبب إعدادات الاتصال بالخادم.'
+            : 'The AI service is currently unavailable due to server configuration.'
+          : formatted.code === 'TIMEOUT' || formatted.code === 'CONTINUATION_TIMEOUT' || formatted.code === 'GATEWAY_TIMEOUT'
+          ? language === 'ar'
+            ? 'استغرق إعداد البحث وقتاً أطول من الحد المسموح. يرجى إعادة المحاولة أو تقليل عمق البحث.'
+            : 'Research generation timed out before completing. Please retry or try a concise summary.'
+          : formatted.code === 'SERVICE_UNAVAILABLE'
+          ? language === 'ar'
+            ? 'خدمة الذكاء الاصطناعي تواجه ضغطاً مؤقتاً (503). لم يتم إنشاء تقرير مزيّف — يرجى إعادة المحاولة بعد لحظات.'
+            : 'The AI service is temporarily experiencing high demand (503). No placeholder report was generated — please retry shortly.'
           : language === 'ar'
           ? 'تعذّر إكمال البحث الفعلي حالياً بسبب خطأ مؤقت من الخدمة. يرجى إعادة المحاولة.'
           : 'Real research could not be completed right now due to a temporary service error. Please retry.';
 
+      trace.finish('error');
       res.status(status).json({
         code: formatted.code,
-        retryable: formatted.code !== 'MISSING_API_KEY',
+        retryable: formatted.retryable,
+        ...(retryAfterSec !== undefined ? { retryAfterSec } : {}),
+        requestId: trace.requestId,
         message: errorMessage,
       });
     }
   });
 
-  app.post('/api/ai/focus-plan', focusPlanLimiter, async (req, res) => {
+  app.post(
+    '/api/ai/focus-plan',
+    originGuard,
+    authAndQuota.middleware('focusPlan'),
+    focusPlanLimiter,
+    async (req, res) => {
+    const trace = createRequestTrace('/api/ai/focus-plan');
+    res.setHeader('X-Request-Id', trace.requestId);
+
+    const stopValidate = trace.startTimer();
     const validated = validateFocusPlanRequest(req.body, SERVER_CONFIG);
+    trace.markStage('validateMs', stopValidate());
     if (!validated.ok) {
+      trace.setFailureCode(validated.code);
+      trace.setProviderStatus(validated.status);
+      trace.finish('error');
       res.status(validated.status).json({
         code: validated.code,
+        requestId: trace.requestId,
         message: validated.message,
       });
       return;
     }
     const { language, openTasks } = validated.data;
 
+    let aborted = false;
+    const clientAbortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        aborted = true;
+        if (!clientAbortController.signal.aborted) {
+          clientAbortController.abort(new Error('CLIENT_ABORTED'));
+        }
+      }
+    });
+
     if (openTasks.length === 0) {
+      trace.finish('live');
       res.json({
         source: 'gemini',
+        requestId: trace.requestId,
         slots: [
           language === 'ar'
             ? 'لا توجد مهام مفتوحة حالياً. أضف هدفاً جديداً لتكوين خطة تركيز.'
@@ -3657,82 +3818,127 @@ ${sourceContextBlock}`;
 
     if (isCooldownActive()) {
       const formatted = formatError(new Error('COOLDOWN_429'), language);
+      trace.setFailureCode(formatted.code);
+      trace.setProviderStatus(429);
+      trace.finish('cooldown');
       res.json({
         source: 'demo',
+        requestId: trace.requestId,
         notice: formatted.message,
         slots: buildFallbackFocusPlan(openTasks, language),
       });
       return;
     }
 
+    let lastAttemptedPlanModel: string | null = null;
     try {
+      const stopInit = trace.startTimer();
       const ai = getGeminiClient();
+      trace.markStage('providerInitMs', stopInit());
       const candidates = getCandidateModels();
-      let rawText = '';
-      let usedModel = MODEL_ID;
+      const planDeadline = createRequestDeadline(TIMEOUT_CONFIG.jsonTimeoutMs);
 
-      for (const candidateModel of candidates) {
-        try {
-          const interaction = await withTimeout(
-            ai.interactions.create(
-              {
-                model: candidateModel,
-                input: `Prioritize these open tasks into a balanced, realistic daily time-blocked focus schedule (up to 4 blocks, formatted like "09:00 – 10:30 · Focus — <task>"). Language: ${language === 'ar' ? 'Arabic' : 'English'}.\n\nTasks:\n${JSON.stringify(openTasks)}`,
-                system_instruction: 'Return concise, practical time-blocked focus items strictly following the JSON schema.',
-                generation_config: { thinking_level: 'minimal' },
-                response_format: {
-                  type: 'text',
-                  mime_type: 'application/json',
-                  schema: {
-                    type: 'object',
-                    properties: {
-                      slots: {
-                        type: 'array',
-                        items: { type: 'string' },
-                        description: 'Ordered time-blocked focus schedule entries.',
-                      },
+      const execPlan = await executeGeminiJsonWithDeadline({
+        candidates,
+        primaryModel: MODEL_ID,
+        deadline: planDeadline,
+        minFallbackBudgetMs: TIMEOUT_CONFIG.minFallbackBudgetMs,
+        primaryCapMs: TIMEOUT_CONFIG.primaryModelCapMs,
+        clientAbortSignal: clientAbortController.signal,
+        isClientAborted: () => aborted,
+        classifyErrorCode: (err) => formatError(err, language, lastAttemptedPlanModel).code,
+        onAttempt: (model, _idx, isFallback) => {
+          lastAttemptedPlanModel = model;
+          trace.setModel(model);
+          if (isFallback) trace.incrementFallback();
+        },
+        onModelError: (model, err, errCode) => {
+          trace.setFailureCode(errCode);
+          trace.setProviderStatus(extractErrorStatus(err) ?? formatError(err, language, model).status);
+          logUpstreamError('/api/ai/focus-plan', model, err);
+        },
+        onPrimaryCooldown: (errCode) => {
+          runtimeState.triggerPrimaryCooldown(errCode);
+        },
+        invokeModel: async ({ model, timeoutMs, signal }) => {
+          const stopConnect = trace.startTimer();
+          const interaction = await ai.interactions.create(
+            {
+              model,
+              input: `Prioritize these open tasks into a balanced, realistic daily time-blocked focus schedule (up to 4 blocks, formatted like "09:00 – 10:30 · Focus — <task>"). Language: ${language === 'ar' ? 'Arabic' : 'English'}.\n\nTasks:\n${JSON.stringify(openTasks)}`,
+              system_instruction: 'Return concise, practical time-blocked focus items strictly following the JSON schema.',
+              generation_config: { thinking_level: 'minimal' },
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: {
+                  type: 'object',
+                  properties: {
+                    slots: {
+                      type: 'array',
+                      items: { type: 'string' },
+                      description: 'Ordered time-blocked focus schedule entries.',
                     },
-                    required: ['slots'],
                   },
+                  required: ['slots'],
                 },
-                store: false,
               },
-              NO_RETRY_OPTIONS(TIMEOUT_CONFIG.jsonTimeoutMs)
-            ),
-            TIMEOUT_CONFIG.jsonTimeoutMs
+              store: false,
+            },
+            NO_RETRY_OPTIONS(timeoutMs, signal)
           );
+          trace.markStage('upstreamConnectMs', stopConnect());
 
-          rawText = interaction.output_text?.trim() || '{"slots":[]}';
-          usedModel = candidateModel;
-          break;
-        } catch (modelErr) {
-          logUpstreamError('/api/ai/focus-plan', candidateModel, modelErr);
-          const errFormatted = formatError(modelErr, language);
-          if (candidateModel === MODEL_ID && errFormatted.code === 'RATE_LIMIT') {
-            runtimeState.triggerPrimaryCooldown();
-            continue;
-          }
-          throw modelErr;
-        }
+          const rawText = extractInteractionText(interaction);
+          if (!rawText) throw new Error('EMPTY_RESPONSE');
+          const parsed = parseJsonLoose(rawText) as { slots?: unknown };
+          const slots = Array.isArray(parsed.slots)
+            ? parsed.slots.map((s) => String(s).trim()).filter(Boolean)
+            : [];
+          if (slots.length === 0) throw new Error('EMPTY_RESPONSE');
+          return slots;
+        },
+      });
+
+      if (execPlan.aborted || aborted) {
+        trace.setFailureCode('CLIENT_ABORTED');
+        trace.finish('aborted');
+        return;
       }
 
-      const parsed = JSON.parse(rawText || '{"slots":[]}') as { slots?: string[] };
+      const usedModel = execPlan.usedModel ?? MODEL_ID;
       runtimeState.recordSuccess(usedModel);
+      trace.setModel(usedModel);
+      trace.setProviderStatus(200);
+      trace.setFailureCode(null);
+      trace.finish('live');
 
       res.json({
         source: 'gemini',
         model: usedModel,
-        slots: Array.isArray(parsed.slots) ? parsed.slots : buildFallbackFocusPlan(openTasks, language),
+        requestId: trace.requestId,
+        slots: execPlan.value ?? buildFallbackFocusPlan(openTasks, language),
       });
     } catch (err) {
-      const formatted = formatError(err, language);
+      if (aborted) {
+        trace.setFailureCode('CLIENT_ABORTED');
+        trace.finish('aborted');
+        return;
+      }
+      const formatted = formatError(err, language, lastAttemptedPlanModel);
       runtimeState.lastFallbackCode = formatted.code;
       runtimeState.lastErrorStatus = extractErrorStatus(err) ?? formatted.status;
-      if (formatted.code === 'RATE_LIMIT') {
-        runtimeState.triggerRateLimitCooldown();
+      trace.setFailureCode(formatted.code);
+      trace.setProviderStatus(extractErrorStatus(err) ?? formatted.status);
+      if (formatted.code === 'RATE_LIMIT' || formatted.code === 'QUOTA_EXHAUSTED') {
+        runtimeState.triggerRateLimitCooldown(
+          formatted.code === 'QUOTA_EXHAUSTED' ? Math.max(formatted.retryAfterMs ?? 0, 60_000) : formatted.retryAfterMs
+        );
       }
+      trace.finish('fallback_demo');
       res.json({
         source: 'demo',
+        requestId: trace.requestId,
         notice: formatted.message,
         slots: buildFallbackFocusPlan(openTasks, language),
       });
@@ -3750,9 +3956,45 @@ ${sourceContextBlock}`;
   await mountFrontendMiddleware(app, { isProd: SERVER_CONFIG.isProd, rootDir: __dirname });
   app.use(apiErrorHandler);
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ORBIT server listening on http://localhost:${PORT} (model: ${MODEL_ID})`);
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    const envReadiness = evaluateProductionEnvReadiness(process.env);
+    logStructuredEvent(
+      envReadiness.missingRequired.length > 0 ? 'warn' : 'info',
+      'server_started',
+      {
+        port: PORT,
+        model: MODEL_ID,
+        envReadyForStaging: envReadiness.readyForStaging,
+        envMissingCount: envReadiness.missingRequired.length,
+        envWarningCount: envReadiness.warnings.length,
+        distributedStore: asyncStoreBundle.info.activeBackend,
+      }
+    );
   });
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logStructuredEvent('info', 'server_shutdown_started', { signal });
+    const forceTimer = setTimeout(() => {
+      logStructuredEvent('warn', 'server_shutdown_forced', { signal });
+      process.exit(1);
+    }, 10_000);
+    forceTimer.unref();
+    server.close((err) => {
+      clearTimeout(forceTimer);
+      if (err) {
+        logStructuredEvent('error', 'server_shutdown_error', { signal, code: 'CLOSE_FAILED' });
+        process.exit(1);
+      }
+      logStructuredEvent('info', 'server_shutdown_complete', { signal });
+      process.exit(0);
+    });
+  };
+
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

@@ -27,10 +27,12 @@ import {
   WorkspaceNote,
 } from '../types/orbit';
 import {
+  flushScheduledThreadsPersist,
   isIdbOverflowFlagSet,
   persistThreadsSync,
   readThreadsFromIndexedDb,
   readThreadsSync,
+  schedulePersistThreads,
   sortThreadsForDisplay,
 } from '../utils/conversationStorage';
 import { analyzeFileContent } from '../utils/fileAnalysis';
@@ -105,18 +107,27 @@ export function useOrbitStore() {
   });
   const [storageWarning, setStorageWarning] = useState(false);
 
-  // Keep synchronous ref + localStorage + IndexedDB mirror in lockstep on every mutation
-  const setThreads = useCallback((action: SetStateAction<ChatThread[]>) => {
-    const nextRaw =
-      typeof action === 'function'
-        ? (action as (prev: ChatThread[]) => ChatThread[])(threadsRef.current)
-        : action;
-    const next = sortThreadsForDisplay(nextRaw);
-    threadsRef.current = next;
-    const ok = persistThreadsSync(next);
-    if (!ok) setStorageWarning(true);
-    setThreadsState(next);
-  }, []);
+  // Keep synchronous ref in lockstep; allow debounced persistence during rapid token streaming
+  const setThreads = useCallback(
+    (action: SetStateAction<ChatThread[]>, options?: { persist?: boolean }) => {
+      const nextRaw =
+        typeof action === 'function'
+          ? (action as (prev: ChatThread[]) => ChatThread[])(threadsRef.current)
+          : action;
+      const next = sortThreadsForDisplay(nextRaw);
+      threadsRef.current = next;
+      if (options?.persist === false) {
+        schedulePersistThreads(next, 450, (ok) => {
+          if (!ok) setStorageWarning(true);
+        });
+      } else {
+        const ok = flushScheduledThreadsPersist(next);
+        if (!ok) setStorageWarning(true);
+      }
+      setThreadsState(next);
+    },
+    []
+  );
 
   // Rehydrate from IndexedDB only if localStorage had no user data yet or previously hit quota overflow.
   // Never overwrite authoritative localStorage state with a stale IndexedDB mirror (prevents resurrecting deleted threads).
@@ -142,7 +153,7 @@ export function useOrbitStore() {
   // Flush latest threads snapshot before tab unload or mobile backgrounding
   useEffect(() => {
     const flush = () => {
-      persistThreadsSync(threadsRef.current);
+      flushScheduledThreadsPersist(threadsRef.current);
     };
     window.addEventListener('beforeunload', flush);
     window.addEventListener('pagehide', flush);

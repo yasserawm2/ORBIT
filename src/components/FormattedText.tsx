@@ -4,9 +4,24 @@ import { Check, Copy } from 'lucide-react';
 interface FormattedTextProps {
   text: string;
   className?: string;
+  codeLabel?: string;
+  copyLabel?: string;
+  copiedLabel?: string;
 }
 
-function CodeBlock({ code, lang }: { code: string; lang: string }) {
+function CodeBlock({
+  code,
+  lang,
+  codeLabel = 'code',
+  copyLabel = 'Copy',
+  copiedLabel = 'Copied',
+}: {
+  code: string;
+  lang: string;
+  codeLabel?: string;
+  copyLabel?: string;
+  copiedLabel?: string;
+}) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
@@ -22,23 +37,23 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
     >
       <div className="flex items-center justify-between px-3.5 py-2 border-b border-[var(--orbit-border)] bg-[var(--orbit-surface-subtle)]">
         <span className="font-mono text-[11px] font-medium text-[var(--orbit-text-muted)]">
-          {lang || 'code'}
+          {lang || codeLabel}
         </span>
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--orbit-text-secondary)] hover:text-[var(--orbit-text)] cursor-pointer transition-colors"
-          aria-label={copied ? 'Copied code' : 'Copy code'}
+          className="min-h-[32px] px-2 -me-2 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--orbit-text-secondary)] hover:text-[var(--orbit-text)] hover:bg-[var(--orbit-hover)] cursor-pointer transition-colors orbit-focus-ring"
+          aria-label={copied ? copiedLabel : copyLabel}
         >
           {copied ? (
             <>
               <Check className="w-3.5 h-3.5 text-[var(--orbit-accent-soft)]" />
-              <span>Copied</span>
+              <span>{copiedLabel}</span>
             </>
           ) : (
             <>
               <Copy className="w-3.5 h-3.5" />
-              <span>Copy</span>
+              <span>{copyLabel}</span>
             </>
           )}
         </button>
@@ -143,7 +158,13 @@ function renderProseSegment(segment: string, keyPrefix: string) {
   });
 }
 
-export function FormattedText({ text, className = '' }: FormattedTextProps) {
+export function FormattedText({
+  text,
+  className = '',
+  codeLabel = 'code',
+  copyLabel = 'Copy',
+  copiedLabel = 'Copied',
+}: FormattedTextProps) {
   const parts: Array<{ type: 'text' | 'code'; content: string; lang?: string }> = [];
   const fenceRegex = /```([\w-]*)\n([\s\S]*?)```/g;
   let lastIndex = 0;
@@ -171,7 +192,14 @@ export function FormattedText({ text, className = '' }: FormattedTextProps) {
     >
       {parts.map((part, idx) =>
         part.type === 'code' ? (
-          <CodeBlock key={`code-${idx}`} lang={part.lang || ''} code={part.content} />
+          <CodeBlock
+            key={`code-${idx}`}
+            lang={part.lang || ''}
+            code={part.content}
+            codeLabel={codeLabel}
+            copyLabel={copyLabel}
+            copiedLabel={copiedLabel}
+          />
         ) : (
           <React.Fragment key={`txt-${idx}`}>
             {renderProseSegment(part.content, `seg-${idx}`)}

@@ -19,6 +19,10 @@ export interface TranslationSchema {
     skipToContent: string;
     collapseSidebar: string;
     expandSidebar: string;
+    primaryNavAria: string;
+    mobileNavAria: string;
+    homeAria: string;
+    moreLabel: string;
   };
   home: {
     heroTitle: string;
@@ -96,6 +100,12 @@ export interface TranslationSchema {
     filterPinned: string;
     noMatchThreads: string;
     storageWarning: string;
+    codeLabel: string;
+    copyCode: string;
+    copiedCode: string;
+    deleteThreadConfirmTitle: string;
+    deleteThreadConfirmBody: string;
+    streamingDone: string;
   };
   research: {
     title: string;
@@ -141,6 +151,8 @@ export interface TranslationSchema {
     savedBrief: string;
     exportMarkdown: string;
     turnIntoTasks: string;
+    sentToTasks: string;
+    diagnosticsToggle: string;
     askAssistant: string;
     sampleQueries: string[];
     generating: string;
@@ -245,6 +257,10 @@ export interface TranslationSchema {
     uploadErrorRead: string;
     keysLabel: string;
     localOnlyNotice: string;
+    deleteFileConfirmTitle: string;
+    deleteFileConfirmBody: string;
+    emptyInspectorTitle: string;
+    supportedFormats: string;
   };
   tasks: {
     title: string;
@@ -288,6 +304,9 @@ export interface TranslationSchema {
     deleteConfirmTitle: string;
     deleteConfirmBody: string;
     confirmDelete: string;
+    priorityAria: string;
+    categoryAria: string;
+    emptyCta: string;
   };
   workspace: {
     title: string;
@@ -342,6 +361,13 @@ export interface TranslationSchema {
     deleteNoteConfirmBody: string;
     settingsHeading: string;
     privacyNote: string;
+    tabNotesSaved: string;
+    tabAppearance: string;
+    tabAccountSettings: string;
+    noteCategoryAria: string;
+    guestProfileName: string;
+    guestProfileSub: string;
+    emptyNotesInspector: string;
   };
   onboarding: {
     title: string;
@@ -385,6 +411,7 @@ export interface TranslationSchema {
     taskAdded: string;
     noteSaved: string;
     onboardingReopened: string;
+    cancel: string;
   };
 }
 
@@ -408,6 +435,10 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       skipToContent: 'Skip to main content',
       collapseSidebar: 'Collapse sidebar',
       expandSidebar: 'Expand sidebar',
+      primaryNavAria: 'Primary navigation',
+      mobileNavAria: 'Mobile navigation',
+      homeAria: 'ORBIT Home',
+      moreLabel: 'More',
     },
     home: {
       heroTitle: 'Calm intelligence for focused work.',
@@ -500,6 +531,12 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       filterPinned: 'Pinned',
       noMatchThreads: 'No conversations match your filter.',
       storageWarning: 'Browser storage is nearly full. Your latest chats are still mirrored safely, and we recommend exporting a JSON backup from Workspace.',
+      codeLabel: 'code',
+      copyCode: 'Copy',
+      copiedCode: 'Copied',
+      deleteThreadConfirmTitle: 'Delete this conversation?',
+      deleteThreadConfirmBody: 'This conversation and its messages will be permanently removed from your local workspace.',
+      streamingDone: 'Response complete',
     },
     research: {
       title: 'Research',
@@ -545,6 +582,8 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       savedBrief: 'Saved in Workspace',
       exportMarkdown: 'Export Markdown',
       turnIntoTasks: 'Send to Tasks',
+      sentToTasks: 'Sent to Tasks',
+      diagnosticsToggle: 'View source verification details',
       askAssistant: 'Discuss in Chat',
       sampleQueries: [
         'Mobile-first AI workspace adoption in MENA enterprises',
@@ -655,6 +694,10 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       uploadErrorRead: 'Unable to read this file. Try a plain text, Markdown, CSV, or JSON document.',
       keysLabel: 'keys',
       localOnlyNotice: '100% local processing. Uploaded files and summaries stay strictly on your device and are never sent to cloud sync or Firebase.',
+      deleteFileConfirmTitle: 'Remove this file?',
+      deleteFileConfirmBody: 'This analyzed file and its local summary will be removed from your browser workspace.',
+      emptyInspectorTitle: 'Ready to inspect a file locally',
+      supportedFormats: 'TXT · MD · CSV · JSON · JS · TS · HTML · SQL · PY',
     },
     tasks: {
       title: 'Smart Tasks',
@@ -698,6 +741,9 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       deleteConfirmTitle: 'Delete this task?',
       deleteConfirmBody: 'This task will be removed from your local workspace.',
       confirmDelete: 'Delete',
+      priorityAria: 'Task priority',
+      categoryAria: 'Task category',
+      emptyCta: 'Focus on adding a task above',
     },
     workspace: {
       title: 'Workspace',
@@ -752,6 +798,13 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       deleteNoteConfirmBody: 'This note will be permanently removed from your local workspace.',
       settingsHeading: 'Settings',
       privacyNote: 'File Analysis stays 100% local on your device and is never uploaded to Firebase or cloud sync.',
+      tabNotesSaved: 'Notes & Saved',
+      tabAppearance: 'Appearance',
+      tabAccountSettings: 'Account & Settings',
+      noteCategoryAria: 'Note category',
+      guestProfileName: 'Guest Workspace',
+      guestProfileSub: 'Local-first · Saved on this device',
+      emptyNotesInspector: 'Select a note from the list or create a new note to start writing.',
     },
     onboarding: {
       title: 'Welcome to ORBIT',
@@ -812,6 +865,7 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       taskAdded: 'Task added to Smart Tasks',
       noteSaved: 'Saved to Personal Notes',
       onboardingReopened: 'Welcome guide restored on Home',
+      cancel: 'Cancel',
     },
   },
   ar: {
@@ -833,6 +887,10 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       skipToContent: 'الانتقال إلى المحتوى الرئيسي',
       collapseSidebar: 'طيّ القائمة الجانبية',
       expandSidebar: 'توسيع القائمة الجانبية',
+      primaryNavAria: 'التنقل الرئيسي',
+      mobileNavAria: 'التنقل على الهاتف',
+      homeAria: 'الصفحة الرئيسية لـ ORBIT',
+      moreLabel: 'المزيد',
     },
     home: {
       heroTitle: 'ذكاء هادئ لإنجاز أكثر تركيزاً.',
@@ -925,6 +983,12 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       filterPinned: 'المثبتة',
       noMatchThreads: 'لا توجد محادثات مطابقة للتصفية الحالية.',
       storageWarning: 'مساحة التخزين في المتصفح أوشكت على الامتلاء. محادثاتك محفوظة بأمان في النسخة الاحتياطية الداخلية؛ نوصي بتصدير نسخة JSON من المساحة الشخصية.',
+      codeLabel: 'كود',
+      copyCode: 'نسخ',
+      copiedCode: 'تم النسخ',
+      deleteThreadConfirmTitle: 'حذف هذه المحادثة؟',
+      deleteThreadConfirmBody: 'ستُحذف هذه المحادثة وجميع رسائلها نهائياً من مساحة عملك المحلية.',
+      streamingDone: 'اكتمل الرد',
     },
     research: {
       title: 'البحث',
@@ -970,6 +1034,8 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       savedBrief: 'محفوظ في المساحة',
       exportMarkdown: 'تصدير Markdown',
       turnIntoTasks: 'إرسال إلى المهام',
+      sentToTasks: 'أُرسلت إلى المهام',
+      diagnosticsToggle: 'عرض تفاصيل التحقق من المصادر',
       askAssistant: 'مناقشة في المساعد',
       sampleQueries: [
         'اعتماد مساحات العمل الذكية للهواتف في شركات الشرق الأوسط',
@@ -1080,6 +1146,10 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       uploadErrorRead: 'تعذّرت قراءة هذا الملف. جرّب ملفاً نصياً أو Markdown أو CSV أو JSON.',
       keysLabel: 'حقل',
       localOnlyNotice: 'معالجة محلية 100%. تبقى جميع الملفات وملخصاتها على جهازك فقط ولا تُرفع إطلاقاً إلى السحابة أو Firebase.',
+      deleteFileConfirmTitle: 'إزالة هذا الملف؟',
+      deleteFileConfirmBody: 'ستُزال بيانات هذا الملف وملخصه المحلي من مساحة عملك في المتصفح.',
+      emptyInspectorTitle: 'جاهز لفحص ملف محلياً',
+      supportedFormats: 'TXT · MD · CSV · JSON · JS · TS · HTML · SQL · PY',
     },
     tasks: {
       title: 'المهام الذكية',
@@ -1123,6 +1193,9 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       deleteConfirmTitle: 'حذف هذه المهمة؟',
       deleteConfirmBody: 'ستُزال هذه المهمة من مساحة عملك المحلية.',
       confirmDelete: 'حذف',
+      priorityAria: 'أولوية المهمة',
+      categoryAria: 'تصنيف المهمة',
+      emptyCta: 'أضف أول مهمة من الحقل أعلاه',
     },
     workspace: {
       title: 'المساحة الشخصية',
@@ -1177,6 +1250,13 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       deleteNoteConfirmBody: 'ستُحذف هذه الملاحظة نهائياً من مساحة عملك المحلية.',
       settingsHeading: 'الإعدادات',
       privacyNote: 'تحليل الملفات يبقى محلياً 100% على جهازك ولا يُرفع إطلاقاً إلى Firebase أو المزامنة السحابية.',
+      tabNotesSaved: 'الملاحظات والمحفوظات',
+      tabAppearance: 'المظهر',
+      tabAccountSettings: 'الحساب والإعدادات',
+      noteCategoryAria: 'تصنيف الملاحظة',
+      guestProfileName: 'مساحة ضيف محلية',
+      guestProfileSub: 'محلي أولاً · محفوظ على هذا الجهاز',
+      emptyNotesInspector: 'اختر ملاحظة من القائمة أو أنشئ ملاحظة جديدة لبدء الكتابة.',
     },
     onboarding: {
       title: 'مرحباً بك في ORBIT',
@@ -1237,6 +1317,7 @@ export const TRANSLATIONS: Record<Language, TranslationSchema> = {
       taskAdded: 'تمت إضافة المهمة بنجاح',
       noteSaved: 'تم الحفظ في الملاحظات الشخصية',
       onboardingReopened: 'تمت إعادة عرض دليل البداية في الرئيسية',
+      cancel: 'إلغاء',
     },
   },
 };

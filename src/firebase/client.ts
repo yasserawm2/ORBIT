@@ -62,6 +62,11 @@ export function initOrbitFirebase(options?: {
 
   const validation = validateFirebaseConfig(options?.configOverrides);
   if (!validation.configured) {
+    if (validation.invalidFields.includes('apiKey')) {
+      throw new Error(
+        'Firebase apiKey format is invalid (expected raw Web API key string, not a config snippet).'
+      );
+    }
     throw new Error(
       `Firebase is not fully configured. Missing fields: ${validation.missingFields.join(', ')}.`
     );

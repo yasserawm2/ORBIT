@@ -1,5 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
+import {
+  clearPendingGoogleLink,
+  completeGoogleRedirectSignIn,
+  getPendingGoogleLinkEmail,
+  subscribePendingGoogleLink,
+} from '../firebase/auth';
 import { isFirebaseConfigured } from '../firebase/config';
 import {
   setLastCloudUid,
@@ -12,11 +18,16 @@ import {
   type CloudSyncStatus,
   type RuntimeConfigResponse,
 } from '../firebase/sync';
+import { setOrbitAuthTokenProvider } from '../services/aiClient';
 
 export interface OrbitAuthContextValue {
   authReady: boolean;
   firebaseConfigured: boolean;
   user: User | null;
+  authStateVersion: number;
+  pendingLinkEmail: string | null;
+  clearPendingLink: () => void;
+  refreshUserState: () => void;
   runtimeConfig: RuntimeConfigResponse;
   cloudSyncEnabledByUser: boolean;
   setCloudSyncEnabledByUser: (enabled: boolean) => void;
@@ -28,6 +39,10 @@ const OrbitAuthContext = createContext<OrbitAuthContextValue>({
   authReady: true,
   firebaseConfigured: false,
   user: null,
+  authStateVersion: 0,
+  pendingLinkEmail: null,
+  clearPendingLink: () => {},
+  refreshUserState: () => {},
   runtimeConfig: DEFAULT_DISABLED_RUNTIME_CONFIG,
   cloudSyncEnabledByUser: false,
   setCloudSyncEnabledByUser: () => {},
@@ -39,6 +54,10 @@ export function OrbitAuthProvider({ children }: { children: React.ReactNode }) {
   const firebaseConfigured = isFirebaseConfigured();
   const [authReady, setAuthReady] = useState(!firebaseConfigured);
   const [user, setUser] = useState<User | null>(null);
+  const [authStateVersion, setAuthStateVersion] = useState(0);
+  const [pendingLinkEmail, setPendingLinkEmail] = useState<string | null>(() =>
+    getPendingGoogleLinkEmail()
+  );
   const [runtimeConfig, setRuntimeConfig] = useState<RuntimeConfigResponse>(
     DEFAULT_DISABLED_RUNTIME_CONFIG
   );
@@ -53,6 +72,20 @@ export function OrbitAuthProvider({ children }: { children: React.ReactNode }) {
     setRuntimeConfig(next);
     return next;
   }, [runtimeConfig]);
+
+  const refreshUserState = useCallback(() => {
+    setAuthStateVersion((v) => v + 1);
+  }, []);
+
+  const clearPendingLink = useCallback(() => {
+    clearPendingGoogleLink();
+  }, []);
+
+  useEffect(() => {
+    return subscribePendingGoogleLink((email) => {
+      setPendingLinkEmail(email);
+    });
+  }, []);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -108,6 +141,7 @@ export function OrbitAuthProvider({ children }: { children: React.ReactNode }) {
       .then(([{ onAuthStateChanged }, { initOrbitFirebase, resetCachedFirebaseServicesRef, getInitializedOrbitFirebase }]) => {
         if (cancelled) return;
         const { auth } = initOrbitFirebase();
+        void completeGoogleRedirectSignIn().catch(() => {});
         unsub = onAuthStateChanged(
           auth,
           (nextUser) => {
@@ -115,6 +149,7 @@ export function OrbitAuthProvider({ children }: { children: React.ReactNode }) {
               setLastCloudUid(nextUser.uid);
             }
             setUser(nextUser);
+            setAuthStateVersion((v) => v + 1);
             setAuthReady(true);
           },
           () => {
@@ -127,6 +162,7 @@ export function OrbitAuthProvider({ children }: { children: React.ReactNode }) {
         // an account, immediately tear down this tab's Firestore handle and clear user state.
         unsubBroadcast = subscribeToAuthTeardown((msg) => {
           setCloudSyncEnabledByUser(false);
+          clearPendingGoogleLink();
           setUser(null);
           const active = getInitializedOrbitFirebase();
           if (active) {
@@ -138,7 +174,15 @@ export function OrbitAuthProvider({ children }: { children: React.ReactNode }) {
           }
         });
       })
-      .catch(() => {
+      .catch((err: unknown) => {
+        const rawCode =
+          err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+            ? (err as { code: string }).code.toLowerCase()
+            : '';
+        const safeCode = /^auth\/[a-z0-9._-]+$/.test(rawCode) ? rawCode : 'init_failed';
+        if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+          console.warn('[ORBIT Auth] Initialization skipped:', safeCode);
+        }
         if (!cancelled) {
           setUser(null);
           setAuthReady(true);
@@ -151,6 +195,17 @@ export function OrbitAuthProvider({ children }: { children: React.ReactNode }) {
       unsubBroadcast?.();
     };
   }, [firebaseConfigured]);
+
+  useEffect(() => {
+    if (!user) {
+      setOrbitAuthTokenProvider(null);
+      return;
+    }
+    setOrbitAuthTokenProvider(() => user.getIdToken());
+    return () => {
+      setOrbitAuthTokenProvider(null);
+    };
+  }, [user]);
 
   let syncStatus: CloudSyncStatus = 'local_only';
   if (!firebaseConfigured) {
@@ -169,6 +224,10 @@ export function OrbitAuthProvider({ children }: { children: React.ReactNode }) {
         authReady,
         firebaseConfigured,
         user,
+        authStateVersion,
+        pendingLinkEmail,
+        clearPendingLink,
+        refreshUserState,
         runtimeConfig,
         cloudSyncEnabledByUser,
         setCloudSyncEnabledByUser,

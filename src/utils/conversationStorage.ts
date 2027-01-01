@@ -102,9 +102,13 @@ export function sortThreadsForDisplay(threads: ChatThread[]): ChatThread[] {
   });
 }
 
+let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
+
 function openOrbitDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-  return new Promise((resolve) => {
+  if (cachedDbPromise) return cachedDbPromise;
+
+  cachedDbPromise = new Promise((resolve) => {
     try {
       const req = indexedDB.open(IDB_NAME, IDB_VERSION);
       req.onupgradeneeded = () => {
@@ -113,12 +117,31 @@ function openOrbitDb(): Promise<IDBDatabase | null> {
           db.createObjectStore(IDB_STORE);
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          db.close();
+          cachedDbPromise = null;
+        };
+        db.onclose = () => {
+          cachedDbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        cachedDbPromise = null;
+        resolve(null);
+      };
+      req.onblocked = () => {
+        cachedDbPromise = null;
+        resolve(null);
+      };
     } catch {
+      cachedDbPromise = null;
       resolve(null);
     }
   });
+  return cachedDbPromise;
 }
 
 export function writeThreadsToIndexedDb(threads: ChatThread[]): void {
@@ -128,10 +151,11 @@ export function writeThreadsToIndexedDb(threads: ChatThread[]): void {
     try {
       const tx = db.transaction(IDB_STORE, 'readwrite');
       tx.objectStore(IDB_STORE).put(threads, idbThreadsKey);
-      tx.oncomplete = () => db.close();
-      tx.onerror = () => db.close();
+      tx.onerror = () => {
+        // Keep cached connection healthy unless DB closed itself
+      };
     } catch {
-      db.close();
+      cachedDbPromise = null;
     }
   });
 }
@@ -146,7 +170,6 @@ export function readThreadsFromIndexedDb(): Promise<ChatThread[] | null> {
         const req = tx.objectStore(IDB_STORE).get(idbThreadsKey);
         req.onsuccess = () => {
           const result = req.result;
-          db.close();
           if (Array.isArray(result)) {
             resolve(sanitizeThreads(result));
           } else {
@@ -154,15 +177,52 @@ export function readThreadsFromIndexedDb(): Promise<ChatThread[] | null> {
           }
         };
         req.onerror = () => {
-          db.close();
           resolve(null);
         };
       } catch {
-        db.close();
+        cachedDbPromise = null;
         resolve(null);
       }
     });
   });
+}
+
+let scheduledPersistTimer: number | null = null;
+let scheduledPersistThreads: ChatThread[] | null = null;
+
+export function schedulePersistThreads(
+  threads: ChatThread[],
+  delayMs = 450,
+  onResult?: (ok: boolean) => void
+): void {
+  scheduledPersistThreads = threads;
+  if (typeof window === 'undefined') {
+    const ok = persistThreadsSync(threads);
+    scheduledPersistThreads = null;
+    onResult?.(ok);
+    return;
+  }
+  if (scheduledPersistTimer !== null) return;
+  scheduledPersistTimer = window.setTimeout(() => {
+    scheduledPersistTimer = null;
+    const latest = scheduledPersistThreads;
+    scheduledPersistThreads = null;
+    if (latest) {
+      const ok = persistThreadsSync(latest);
+      onResult?.(ok);
+    }
+  }, delayMs);
+}
+
+export function flushScheduledThreadsPersist(fallback?: ChatThread[]): boolean {
+  if (scheduledPersistTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(scheduledPersistTimer);
+    scheduledPersistTimer = null;
+  }
+  const target = scheduledPersistThreads ?? fallback ?? null;
+  scheduledPersistThreads = null;
+  if (!target) return true;
+  return persistThreadsSync(target);
 }
 
 export function readThreadsSync(fallback: () => ChatThread[]): {

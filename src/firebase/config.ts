@@ -8,17 +8,17 @@ export const ORBIT_FIRESTORE_EDITION = 'standard' as const;
 export const ORBIT_FIRESTORE_REGION = 'nam5' as const;
 
 /**
- * Email/Password is the only permitted authentication provider for ORBIT.
- * Google Sign-In and other providers are intentionally excluded.
+ * Permitted Firebase Authentication providers for ORBIT:
+ * Email/Password and official Google OAuth (basic identity only — never Gmail inbox access).
  */
-export const ALLOWED_AUTH_PROVIDERS = ['password'] as const;
+export const ALLOWED_AUTH_PROVIDERS = ['password', 'google.com'] as const;
 
 export interface OrbitFirebaseMetadata {
   projectId: string;
   databaseId: string;
   edition: 'standard';
   region: 'nam5';
-  authProviders: readonly ['password'];
+  authProviders: readonly ['password', 'google.com'];
   fileAnalysisCloudSync: false;
 }
 
@@ -57,7 +57,23 @@ export interface OrbitFirebaseConfig extends FirebaseOptions {
 export interface FirebaseConfigValidation {
   configured: boolean;
   missingFields: string[];
+  invalidFields: string[];
+  configIssue?: 'missing_fields' | 'invalid_api_key_format';
   config: OrbitFirebaseConfig;
+}
+
+const FIREBASE_WEB_API_KEY_PATTERN = /^AIza[0-9A-Za-z\-_]{30,45}$/;
+
+/**
+ * Checks that VITE_FIREBASE_API_KEY is a single raw Firebase Web API key string
+ * rather than a pasted `const firebaseConfig = { ... }` snippet or placeholder.
+ * Never logs or returns the key value.
+ */
+export function isValidFirebaseApiKeyFormat(rawValue: string): boolean {
+  const trimmed = rawValue.trim();
+  if (!trimmed || trimmed.includes('YOUR_')) return false;
+  if (/[\s{};:'"`]/.test(trimmed)) return false;
+  return FIREBASE_WEB_API_KEY_PATTERN.test(trimmed);
 }
 
 export function getFirebaseConfig(overrides?: Partial<OrbitFirebaseConfig>): OrbitFirebaseConfig {
@@ -103,7 +119,7 @@ export function getFirebaseConfig(overrides?: Partial<OrbitFirebaseConfig>): Orb
     );
 
   const config: OrbitFirebaseConfig = {
-    apiKey,
+    apiKey: apiKey.trim(),
     authDomain,
     projectId,
     appId,
@@ -124,9 +140,12 @@ export function validateFirebaseConfig(
 ): FirebaseConfigValidation {
   const config = getFirebaseConfig(overrides);
   const missingFields: string[] = [];
+  const invalidFields: string[] = [];
 
   if (!config.apiKey || config.apiKey.includes('YOUR_')) {
     missingFields.push('apiKey');
+  } else if (!isValidFirebaseApiKeyFormat(config.apiKey)) {
+    invalidFields.push('apiKey');
   }
   if (!config.authDomain) {
     missingFields.push('authDomain');
@@ -138,9 +157,18 @@ export function validateFirebaseConfig(
     missingFields.push('appId');
   }
 
+  const configured = missingFields.length === 0 && invalidFields.length === 0;
+  const configIssue = invalidFields.includes('apiKey')
+    ? 'invalid_api_key_format'
+    : missingFields.length > 0
+      ? 'missing_fields'
+      : undefined;
+
   return {
-    configured: missingFields.length === 0,
+    configured,
     missingFields,
+    invalidFields,
+    ...(configIssue ? { configIssue } : {}),
     config,
   };
 }
