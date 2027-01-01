@@ -383,13 +383,27 @@ export function AccountSyncCard({
       </div>
 
       <div className="p-5 sm:p-6 space-y-5">
-        {/* Consolidated Calm Guest / Local-First Summary */}
+        {/* Consolidated Calm Account / Guest / Local-First Summary */}
         {!auth.firebaseConfigured || !auth.runtimeConfig.cloudSyncEnabled ? (
           <div className="p-4 rounded-xl bg-[var(--orbit-surface-subtle)] border border-[var(--orbit-border)] text-xs sm:text-[13px] text-[var(--orbit-text-secondary)] leading-relaxed flex items-start gap-3">
             <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[var(--orbit-accent-soft)]" />
             <div className="space-y-1">
               <div className="font-medium text-[var(--orbit-text)]">
-                {ar ? 'أنت تعمل في الوضع المحلي الآمن' : 'Working safely in local Guest Mode'}
+                {!auth.firebaseConfigured
+                  ? validateFirebaseConfig().configIssue === 'invalid_api_key_format'
+                    ? ar
+                      ? 'الوضع المحلي فقط — تنسيق مفتاح Firebase غير صحيح'
+                      : 'Local-only mode — invalid Firebase API key'
+                    : ar
+                      ? 'الوضع المحلي فقط — إعدادات Firebase غير مكتملة'
+                      : 'Local-only mode — Firebase not configured'
+                  : auth.user
+                    ? ar
+                      ? 'تم تسجيل الدخول — مساحة العمل محلية حالياً'
+                      : 'Signed in — local workspace only'
+                    : ar
+                      ? 'أنت تعمل في الوضع المحلي الآمن'
+                      : 'Working safely in local Guest Mode'}
               </div>
               <p className="text-xs text-[var(--orbit-text-muted)] leading-relaxed">
                 {!auth.firebaseConfigured
@@ -400,10 +414,15 @@ export function AccountSyncCard({
                     : ar
                       ? 'تُحفظ محادثاتك وأبحاثك ومهامك وملاحظاتك مباشرة على هذا الجهاز. تبقى ميزة تحليل الملفات محلية 100% ولا تُرفع أبداً إلى السحابة. ستتوفر حسابات Google والبريد الإلكتروني عند إضافة إعدادات Firebase.'
                       : 'Your chats, research briefs, tasks, and notes are stored directly on this device. File Analysis stays 100% local and is never uploaded. Optional Google and Email/Password sign-in activate once Firebase web configuration is added.'
-                  : pauseNotice ||
-                    (ar
-                      ? 'تُحفظ جميع بياناتك محلياً على هذا الجهاز بأمان، وتبقى ميزة تحليل الملفات محلية 100%. المزامنة السحابية الاختيارية متوقفة مؤقتاً حتى اكتمال مراجعة الأمان.'
-                      : 'All workspace data stays safely on this device, and File Analysis remains 100% local. Optional cloud sync is paused until security review is complete.')}
+                  : auth.user
+                    ? pauseNotice ||
+                      (ar
+                        ? 'حسابك مسجل وموثّق بنجاح، لكن المزامنة السحابية الاختيارية متوقفة مؤقتاً عن قصد. تبقى بيانات مساحة العمل محفوظة على هذا الجهاز، ويبقى تحليل الملفات محلياً 100%.'
+                        : 'Your account is authenticated and active, but optional cloud sync is intentionally paused. Workspace data stays safely on this device, and File Analysis remains 100% local.')
+                    : pauseNotice ||
+                      (ar
+                        ? 'تُحفظ جميع بياناتك محلياً على هذا الجهاز بأمان، وتبقى ميزة تحليل الملفات محلية 100%. المزامنة السحابية الاختيارية متوقفة مؤقتاً حتى اكتمال مراجعة الأمان.'
+                        : 'All workspace data stays safely on this device, and File Analysis remains 100% local. Optional cloud sync is paused until security review is complete.')}
               </p>
             </div>
           </div>
